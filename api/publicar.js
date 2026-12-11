@@ -151,32 +151,57 @@ export default async function handler(req, res) {
 ${servicosXml}
 </roblox>`;
 
-    const resp = await fetch(
-      `https://apis.roblox.com/universes/v1/${UniverseId}/places/${PlaceId}/versions?versionType=Published`,
-      {
-        method: "POST",
-        headers: { "x-api-key": ApiKey, "Content-Type": "application/xml" },
-        body: xml,
-      }
-    );
-    const texto = await resp.text();
+    const base = `https://apis.roblox.com/universes/v1/${UniverseId}/places/${PlaceId}/versions`;
 
-    if (resp.ok) {
-      return res.status(200).json({
-        status: "publicado",
-        nome: Nome || "sem-nome",
-        itens: totalItens,
-        tamanhoXML: xml.length,
-        resposta: texto,
+    const xmlMinimo = `<?xml version="1.0" encoding="utf-8"?>
+<roblox version="4"><Item class="Workspace" referent="RBX0"><Properties><string name="Name">Workspace</string></Properties></Item></roblox>`;
+
+    // Tenta de formas diferentes pra descobrir o que a Roblox aceita
+    const tentativas = [
+      { id: "xml-pub", tipo: "Published", ct: "application/xml", corpo: xml },
+      { id: "bin-pub", tipo: "Published", ct: "application/octet-stream", corpo: xml },
+      { id: "xml-saved", tipo: "Saved", ct: "application/xml", corpo: xml },
+      { id: "min-saved", tipo: "Saved", ct: "application/xml", corpo: xmlMinimo },
+    ];
+
+    const resultados = [];
+    for (const t of tentativas) {
+      const r = await fetch(`${base}?versionType=${t.tipo}`, {
+        method: "POST",
+        headers: { "x-api-key": ApiKey, "Content-Type": t.ct },
+        body: t.corpo,
       });
+      const texto = await r.text();
+      resultados.push({ id: t.id, status: r.status, corpo: texto.slice(0, 300) });
+
+      if (r.ok) {
+        if (t.tipo === "Published" && t.corpo === xml) {
+          return res.status(200).json({
+            status: "publicado",
+            via: t.id,
+            nome: Nome || "sem-nome",
+            itens: totalItens,
+            tamanhoXML: xml.length,
+          });
+        }
+        return res.status(200).json({
+          status: "salvo_nao_publicado",
+          via: t.id,
+          aviso:
+            t.id === "min-saved"
+              ? "So o arquivo minimo passou: o problema esta no XML do mapa"
+              : "Passou como Saved, mas nao como Published",
+          tentativas: resultados,
+        });
+      }
     }
 
     return res.status(400).json({
       status: "erro_publicar",
-      erro: texto,
-      httpRoblox: resp.status,
+      resumo: resultados.map((r) => `${r.id}:${r.status}`).join(" "),
       itens: totalItens,
       tamanhoXML: xml.length,
+      tentativas: resultados,
     });
   } catch (e) {
     return res.status(500).json({ status: "erro_500", detalhes: String(e) });
