@@ -1,150 +1,184 @@
+export const config = { maxDuration: 60 };
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
-    return res.status(200).json({
-      status: "online",
-      info: "Envie um POST com JSON para publicar o mapa",
-    });
+    return res.status(200).json({ status: "online" });
   }
 
   try {
-    const modoTeste = req.query.teste === "1";
     const dados = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
-    const nome = dados.Nome || "sem-nome";
+    const { UniverseId, PlaceId, ApiKey, Nome } = dados || {};
 
-    const gerarId = (c) => {
-      c.valor++;
-      return `RBX${c.valor.toString(16).toUpperCase().padStart(32, "0")}`;
-    };
-
-    const packColor3 = (r, g, b) => {
-      const ri = Math.round(Math.max(0, Math.min(1, r ?? 1)) * 255);
-      const gi = Math.round(Math.max(0, Math.min(1, g ?? 1)) * 255);
-      const bi = Math.round(Math.max(0, Math.min(1, b ?? 1)) * 255);
-      return ((255 << 24) | (ri << 16) | (gi << 8) | bi) >>> 0;
-    };
-
-    const getMaterialId = (n) => {
-      const m = {
-        Plastic: 256, SmoothPlastic: 272, Neon: 288, Wood: 512, Slate: 800,
-        Concrete: 816, Metal: 1040, Glass: 1568,
-      };
-      return m[n] || 256;
-    };
-
-    const escaparXML = (s) =>
-      String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-    const gerarXMLItem = (obj, c) => {
-      const classe = obj.Classe || "Folder";
-      const id = gerarId(c);
-      let props = `<string name="Name">${escaparXML(obj.Nome || "Item")}</string>`;
-
-      if (classe === "Part" || classe === "WedgePart") {
-        if (obj.Position && obj.Size) {
-          const [px, py, pz] = obj.Position;
-          const [sx, sy, sz] = obj.Size;
-          const [r, g, b] = obj.Color || [0.64, 0.64, 0.64];
-
-          props += `\n<bool name="Anchored">${obj.Anchored !== false}</bool>`;
-          props += `\n<bool name="CanCollide">true</bool>`;
-          props += `\n<CoordinateFrame name="CFrame">`;
-          props += `\n  <X>${px}</X><Y>${py}</Y><Z>${pz}</Z>`;
-          props += `\n  <R00>1</R00><R01>0</R01><R02>0</R02>`;
-          props += `\n  <R10>0</R10><R11>1</R11><R12>0</R12>`;
-          props += `\n  <R20>0</R20><R21>0</R21><R22>1</R22>`;
-          props += `\n</CoordinateFrame>`;
-          props += `\n<Color3uint8 name="Color3uint8">${packColor3(r, g, b)}</Color3uint8>`;
-          props += `\n<token name="Material">${getMaterialId(obj.Material || "Plastic")}</token>`;
-          props += `\n<float name="Reflectance">0</float>`;
-          props += `\n<float name="Transparency">0</float>`;
-          props += `\n<Vector3 name="size"><X>${sx}</X><Y>${sy}</Y><Z>${sz}</Z></Vector3>`;
-
-          if (classe === "Part") {
-            let shapeToken = 1;
-            if (obj.Shape && obj.Shape.includes("Ball")) shapeToken = 0;
-            if (obj.Shape && obj.Shape.includes("Cylinder")) shapeToken = 2;
-            props += `\n<token name="shape">${shapeToken}</token>`;
-          }
-        }
-      }
-
-      if (classe === "Script" || classe === "LocalScript" || classe === "ModuleScript") {
-        const fonte = String(obj.Source || "").replace(/\]\]>/g, "]]]]><![CDATA[>");
-        props += `\n<ProtectedString name="Source"><![CDATA[${fonte}]]></ProtectedString>`;
-        if (classe !== "ModuleScript") props += `\n<bool name="Disabled">false</bool>`;
-      }
-
-      let filhosXML = "";
-      if (obj.Filhos) {
-        for (const filho of obj.Filhos) filhosXML += gerarXMLItem(filho, c);
-      }
-
-      return `
-  <Item class="${classe}" referent="${id}">
-    <Properties>
-      ${props}
-    </Properties>
-    ${filhosXML}
-  </Item>`;
-    };
-
-    const contador = { valor: 1 };
-    let xmlWorkspace = "";
-    const mapa = dados.Servicos || dados;
-
-    if (mapa.Workspace && mapa.Workspace.Filhos) {
-      for (const obj of mapa.Workspace.Filhos) {
-        xmlWorkspace += gerarXMLItem(obj, contador);
-      }
+    if (!UniverseId || !PlaceId || !ApiKey) {
+      return res.status(400).json({ status: "erro", erro: "Faltou UniverseId, PlaceId ou ApiKey" });
     }
 
-    const rbxlxCompleto = `<?xml version="1.0" encoding="utf-8"?>
-<roblox version="4">
-  <Item class="Workspace" referent="RBXWORKSPACE">
-    <Properties>
-      <string name="Name">Workspace</string>
-    </Properties>
-    ${xmlWorkspace}
-  </Item>
-</roblox>`;
+    let contador = 0;
+    let totalItens = 0;
+    const novoId = () => "RBX" + (++contador).toString(16).toUpperCase().padStart(32, "0");
 
-    const rbxlxMinimo = `<?xml version="1.0" encoding="utf-8"?>
-<roblox version="4">
-  <Item class="Workspace" referent="RBX0">
-    <Properties>
-      <string name="Name">Workspace</string>
-    </Properties>
-  </Item>
-</roblox>`;
+    const esc = (s) =>
+      String(s)
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
 
-    const rbxlx = modoTeste ? rbxlxMinimo : rbxlxCompleto;
-    const apiKey = dados.ApiKey;
+    const n = (v) => (Number.isFinite(v) ? v : 0);
+    const c255 = (v) => Math.round(Math.max(0, Math.min(1, v ?? 0)) * 255);
+    const packColor = (r, g, b) => ((255 << 24) | (c255(r) << 16) | (c255(g) << 8) | c255(b)) >>> 0;
 
-    if (dados.UniverseId && dados.PlaceId && apiKey) {
-      const resp = await fetch(
-        `https://apis.roblox.com/universes/v1/${dados.UniverseId}/places/${dados.PlaceId}/versions?versionType=Published`,
-        {
-          method: "POST",
-          headers: { "x-api-key": apiKey, "Content-Type": "application/xml" },
-          body: rbxlx,
-        }
-      );
-      const texto = await resp.text();
+    const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize"]);
+    const CONTENT = new Set(["MeshId", "TextureID", "SoundId", "Image", "Texture", "CursorIcon"]);
+    const IGNORAR_CLASSES = new Set(["Camera", "Terrain", "Player", "PlayerGui", "Backpack", "PlayerScripts"]);
+    const SERVICOS = [
+      "Workspace", "Lighting", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService",
+      "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "Teams",
+    ];
 
-      if (resp.ok) {
-        return res.status(200).json({ status: "publicado", nome, teste: modoTeste });
+    const cframeXml = (nome, c) =>
+      `<CoordinateFrame name="${nome}"><X>${n(c[0])}</X><Y>${n(c[1])}</Y><Z>${n(c[2])}</Z>` +
+      `<R00>${n(c[3])}</R00><R01>${n(c[4])}</R01><R02>${n(c[5])}</R02>` +
+      `<R10>${n(c[6])}</R10><R11>${n(c[7])}</R11><R12>${n(c[8])}</R12>` +
+      `<R20>${n(c[9])}</R20><R21>${n(c[10])}</R21><R22>${n(c[11])}</R22></CoordinateFrame>`;
+
+    const propsXml = (obj, classe) => {
+      let p = `<string name="Name">${esc(obj.Nome || "Item")}</string>`;
+      const props = obj.Propriedades || {};
+      const ehParte = Array.isArray(obj.Position) && Array.isArray(obj.Size);
+
+      if (ehParte) {
+        const [px, py, pz] = obj.Position;
+        const [sx, sy, sz] = obj.Size;
+        const [r, g, b] = obj.Color || [0.64, 0.64, 0.64];
+        const comps = props.CFrame && props.CFrame.Componentes;
+        p += cframeXml(
+          "CFrame",
+          Array.isArray(comps) && comps.length === 12 ? comps : [px, py, pz, 1, 0, 0, 0, 1, 0, 0, 0, 1]
+        );
+        p += `<Vector3 name="size"><X>${n(sx)}</X><Y>${n(sy)}</Y><Z>${n(sz)}</Z></Vector3>`;
+        p += `<Color3uint8 name="Color3uint8">${packColor(r, g, b)}</Color3uint8>`;
       }
-      return res.status(400).json({
-        status: "erro_publicar",
-        erro: texto,
-        httpRoblox: resp.status,
-        teste: modoTeste,
-        tamanhoXML: rbxlx.length,
+
+      for (const [nome, v] of Object.entries(props)) {
+        if (nome.startsWith("@") || !v) continue;
+        if (ehParte && nome === "CFrame") continue;
+
+        switch (v.Tipo) {
+          case "Valor": {
+            const x = v.Valor;
+            if (nome === "Value") {
+              if (classe === "StringValue") p += `<string name="Value">${esc(x)}</string>`;
+              else if (classe === "BoolValue") p += `<bool name="Value">${x === true}</bool>`;
+              else if (classe === "IntValue") p += `<int64 name="Value">${Math.round(n(x))}</int64>`;
+              else if (classe === "NumberValue") p += `<double name="Value">${n(x)}</double>`;
+            } else if (typeof x === "boolean") {
+              p += `<bool name="${nome}">${x}</bool>`;
+            } else if (typeof x === "string") {
+              if (CONTENT.has(nome)) {
+                if (x) p += `<Content name="${nome}"><url>${esc(x)}</url></Content>`;
+              } else {
+                p += `<string name="${nome}">${esc(x)}</string>`;
+              }
+            } else if (typeof x === "number") {
+              p += INTS.has(nome)
+                ? `<int name="${nome}">${Math.round(n(x))}</int>`
+                : `<float name="${nome}">${n(x)}</float>`;
+            }
+            break;
+          }
+          case "Enum":
+            p += `<token name="${nome === "Shape" ? "shape" : nome}">${Math.round(n(v.Valor))}</token>`;
+            break;
+          case "Color3":
+            p += `<Color3 name="${nome}"><R>${n(v.R)}</R><G>${n(v.G)}</G><B>${n(v.B)}</B></Color3>`;
+            break;
+          case "Vector2":
+            p += `<Vector2 name="${nome}"><X>${n(v.X)}</X><Y>${n(v.Y)}</Y></Vector2>`;
+            break;
+          case "UDim2":
+            p += `<UDim2 name="${nome}"><XS>${n(v.XScale)}</XS><XO>${n(v.XOffset)}</XO><YS>${n(v.YScale)}</YS><YO>${n(v.YOffset)}</YO></UDim2>`;
+            break;
+          case "CFrame":
+            if (Array.isArray(v.Componentes) && v.Componentes.length === 12) {
+              p += cframeXml(nome, v.Componentes);
+            }
+            break;
+          default:
+            break;
+        }
+      }
+
+      if (["Script", "LocalScript", "ModuleScript"].includes(classe)) {
+        const fonte = String(obj.Source || "")
+          .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
+          .replace(/\]\]>/g, "]]]]><![CDATA[>");
+        p += `<ProtectedString name="Source"><![CDATA[${fonte}]]></ProtectedString>`;
+      }
+
+      return p;
+    };
+
+    const item = (obj, servicoPai, classeForcada) => {
+      if (obj.Propriedades && obj.Propriedades["@StudioFusionSistema"]) return "";
+
+      let classe = classeForcada || obj.Classe || "Folder";
+      if (IGNORAR_CLASSES.has(classe)) return "";
+
+      if (
+        servicoPai === "StarterPlayer" &&
+        classe === "Folder" &&
+        (obj.Nome === "StarterPlayerScripts" || obj.Nome === "StarterCharacterScripts")
+      ) {
+        classe = obj.Nome;
+      }
+
+      totalItens++;
+      const filhos = (obj.Filhos || []).map((f) => item(f, obj.Servico || null, null)).join("");
+
+      return `<Item class="${esc(classe)}" referent="${novoId()}"><Properties>${propsXml(obj, classe)}</Properties>${filhos}</Item>`;
+    };
+
+    const mapa = dados.Servicos || {};
+    const servicosXml = SERVICOS
+      .filter((nome) => mapa[nome] || nome === "Workspace")
+      .map((nome) => item({ ...(mapa[nome] || {}), Nome: nome, Servico: nome }, null, nome))
+      .join("\n");
+
+    const xml = `<?xml version="1.0" encoding="utf-8"?>
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
+<Meta name="ExplicitAutoJoints">true</Meta>
+${servicosXml}
+</roblox>`;
+
+    const resp = await fetch(
+      `https://apis.roblox.com/universes/v1/${UniverseId}/places/${PlaceId}/versions?versionType=Published`,
+      {
+        method: "POST",
+        headers: { "x-api-key": ApiKey, "Content-Type": "application/xml" },
+        body: xml,
+      }
+    );
+    const texto = await resp.text();
+
+    if (resp.ok) {
+      return res.status(200).json({
+        status: "publicado",
+        nome: Nome || "sem-nome",
+        itens: totalItens,
+        tamanhoXML: xml.length,
+        resposta: texto,
       });
     }
 
-    return res.status(200).json({ status: "salvo", nome });
-  } catch (erro) {
-    return res.status(500).json({ status: "erro_500", detalhes: String(erro) });
+    return res.status(400).json({
+      status: "erro_publicar",
+      erro: texto,
+      httpRoblox: resp.status,
+      itens: totalItens,
+      tamanhoXML: xml.length,
+    });
+  } catch (e) {
+    return res.status(500).json({ status: "erro_500", detalhes: String(e) });
   }
-    }
+}
