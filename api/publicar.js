@@ -2,33 +2,42 @@ export const config = {
   maxDuration: 60,
   api: {
     bodyParser: {
-      sizeLimit: "25mb", // Suporta mapas com muitos blocos/scripts
+      sizeLimit: "30mb",
     },
   },
 };
 
 export default async function handler(req, res) {
-  // Verificação de saúde da rota
+  // Configuração de cabeçalhos anti-cache e CORS
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+
+  if (req.method === "OPTIONS") return res.status(200).end();
   if (req.method !== "POST") {
-    return res.status(200).json({ status: "online", mensagem: "API de publicação ativa" });
+    return res.status(200).json({ status: "online", pronto: true });
   }
 
   try {
     const dados = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
-    const { UniverseId, PlaceId, ApiKey, Nome } = dados || {};
+    let { UniverseId, PlaceId, ApiKey, Nome } = dados || {};
 
     if (!UniverseId || !PlaceId || !ApiKey) {
       return res.status(400).json({
         status: "erro",
-        detalhes: "Faltou UniverseId, PlaceId ou ApiKey no corpo da requisição.",
+        detalhes: "Faltando UniverseId, PlaceId ou ApiKey.",
       });
     }
 
-    let contador = 10;
+    UniverseId = String(UniverseId).trim();
+    PlaceId = String(PlaceId).trim();
+    ApiKey = String(ApiKey).trim();
+
+    let contador = 100;
     let totalItens = 0;
     const novoId = () => "RBX" + (++contador).toString(16).toUpperCase().padStart(16, "0");
 
-    // Limpa caracteres de controle proibidos em XML
+    // Limpeza de caracteres inválidos de XML
     const esc = (s) =>
       String(s || "")
         .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
@@ -44,7 +53,7 @@ export default async function handler(req, res) {
 
     const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize"]);
     const CONTENT = new Set(["MeshId", "TextureID", "SoundId", "Image", "Texture", "CursorIcon"]);
-    const IGNORAR_CLASSES = new Set(["Camera", "Terrain", "Player", "PlayerGui", "Backpack", "PlayerScripts"]);
+    const IGNORAR = new Set(["Camera", "Terrain", "Player", "PlayerGui", "Backpack", "PlayerScripts"]);
 
     const cframeXml = (nome, c) =>
       `<CoordinateFrame name="${nome}"><X>${n(c[0])}</X><Y>${n(c[1])}</Y><Z>${n(c[2])}</Z>` +
@@ -122,23 +131,20 @@ export default async function handler(req, res) {
       return p;
     };
 
-    const serializarItem = (obj) => {
+    const serializar = (obj) => {
       if (!obj || (obj.Propriedades && obj.Propriedades["@StudioFusionSistema"])) return "";
       let classe = obj.Classe || "Folder";
-      if (IGNORAR_CLASSES.has(classe)) return "";
+      if (IGNORAR.has(classe)) return "";
 
       totalItens++;
-      const filhos = (obj.Filhos || []).map(serializarItem).join("");
+      const filhos = (obj.Filhos || []).map(serializar).join("");
       return `<Item class="${esc(classe)}" referent="${novoId()}"><Properties>${propsXml(obj, classe)}</Properties>${filhos}</Item>`;
     };
 
     const mapa = dados.Servicos || {};
+    const workspaceItens = (mapa["Workspace"]?.Filhos || []).map(serializar).join("\n");
+    const terrainTag = `<Item class="Terrain" referent="RBX_TERRAIN"><Properties><string name="Name">Terrain</string><bool name="CanCollide">true</bool></Properties></Item>`;
 
-    // 1. Filhos do Workspace (com o nó Terrain obrigatório)
-    const workspaceFilhos = (mapa["Workspace"]?.Filhos || []).map(serializarItem).join("\n");
-    const terrainXml = `<Item class="Terrain" referent="RBX_TERRAIN"><Properties><string name="Name">Terrain</string><bool name="CanCollide">true</bool></Properties></Item>`;
-
-    // 2. Outros Serviços essenciais
     const outrosServicos = [
       "Lighting",
       "ReplicatedStorage",
@@ -151,13 +157,12 @@ export default async function handler(req, res) {
     ]
       .filter((s) => mapa[s])
       .map((s) => {
-        const filhos = (mapa[s].Filhos || []).map(serializarItem).join("\n");
+        const filhos = (mapa[s].Filhos || []).map(serializar).join("\n");
         return `<Item class="${s}" referent="${novoId()}"><Properties><string name="Name">${s}</string></Properties>${filhos}</Item>`;
       })
       .join("\n");
 
-    // 3. Montagem do arquivo .RBXLX compatível com a engine da Roblox
-    const xml = `<?xml version="1.0" encoding="utf-8"?>
+    const xmlRoblox = `<?xml version="1.0" encoding="utf-8"?>
 <roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
   <External>null</External>
   <External>nil</External>
@@ -166,35 +171,31 @@ export default async function handler(req, res) {
       <string name="Name">Workspace</string>
       <bool name="FilteringEnabled">true</bool>
     </Properties>
-    ${terrainXml}
-    ${workspaceFilhos}
+    ${terrainTag}
+    ${workspaceItens}
   </Item>
   ${outrosServicos}
 </roblox>`;
 
+    // Publicação direta na API Open Cloud da Roblox
     const url = `https://apis.roblox.com/universes/v1/${UniverseId}/places/${PlaceId}/versions?versionType=Published`;
 
-    // Envio para a Roblox Open Cloud
-    const robloxRes = await fetch(url, {
+    const rRoblox = await fetch(url, {
       method: "POST",
       headers: {
-        "x-api-key": String(ApiKey).trim(),
+        "x-api-key": ApiKey,
         "Content-Type": "application/xml",
       },
-      body: xml,
+      body: xmlRoblox,
     });
 
-    const respostaRoblox = await robloxRes.text();
+    const respostaTexto = await rRoblox.text();
 
-    if (!robloxRes.ok) {
-      return res.status(400).json({
+    if (!rRoblox.ok) {
+      return res.status(rRoblox.status).json({
         status: "erro_roblox",
-        codigoHttp: robloxRes.status,
-        detalheRoblox: respostaRoblox,
-        dica:
-          robloxRes.status === 401 || robloxRes.status === 403
-            ? "API Key sem permissão ou com IP bloqueado na Roblox Open Cloud."
-            : "Verifique se UniverseId e PlaceId estão corretos e pertencem à mesma experiência.",
+        codigoHttp: rRoblox.status,
+        detalheRoblox: respostaTexto,
       });
     }
 
@@ -202,9 +203,9 @@ export default async function handler(req, res) {
       status: "publicado",
       nome: Nome || "sem-nome",
       itens: totalItens,
-      respostaRoblox: respostaRoblox,
+      respostaRoblox: respostaTexto,
     });
-  } catch (e) {
-    return res.status(500).json({ status: "erro_500", detalhes: String(e.message || e) });
+  } catch (err) {
+    return res.status(500).json({ status: "erro_interno", erro: String(err.message || err) });
   }
-}
+          }
