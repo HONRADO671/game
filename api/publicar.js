@@ -8,7 +8,6 @@ export const config = {
 };
 
 export default async function handler(req, res) {
-  // Configuração de cabeçalhos anti-cache e CORS
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
@@ -37,7 +36,6 @@ export default async function handler(req, res) {
     let totalItens = 0;
     const novoId = () => "RBX" + (++contador).toString(16).toUpperCase().padStart(16, "0");
 
-    // Limpeza de caracteres inválidos de XML
     const esc = (s) =>
       String(s || "")
         .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
@@ -53,6 +51,7 @@ export default async function handler(req, res) {
 
     const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize"]);
     const CONTENT = new Set(["MeshId", "TextureID", "SoundId", "Image", "Texture", "CursorIcon"]);
+    // Ignoramos Terrain e Camera para evitar o erro 500 da Roblox
     const IGNORAR = new Set(["Camera", "Terrain", "Player", "PlayerGui", "Backpack", "PlayerScripts"]);
 
     const cframeXml = (nome, c) =>
@@ -143,7 +142,6 @@ export default async function handler(req, res) {
 
     const mapa = dados.Servicos || {};
     const workspaceItens = (mapa["Workspace"]?.Filhos || []).map(serializar).join("\n");
-    const terrainTag = `<Item class="Terrain" referent="RBX_TERRAIN"><Properties><string name="Name">Terrain</string><bool name="CanCollide">true</bool></Properties></Item>`;
 
     const outrosServicos = [
       "Lighting",
@@ -162,22 +160,20 @@ export default async function handler(req, res) {
       })
       .join("\n");
 
+    // XML Canônico limpo que não crasha o backend da Roblox
     const xmlRoblox = `<?xml version="1.0" encoding="utf-8"?>
 <roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
-  <External>null</External>
-  <External>nil</External>
-  <Item class="Workspace" referent="RBX_WORKSPACE">
+  <Meta name="ExplicitAutoJoints">true</Meta>
+  <Item class="Workspace" referent="RBX0">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="FilteringEnabled">true</bool>
     </Properties>
-    ${terrainTag}
     ${workspaceItens}
   </Item>
   ${outrosServicos}
 </roblox>`;
 
-    // Publicação direta na API Open Cloud da Roblox
     const url = `https://apis.roblox.com/universes/v1/${UniverseId}/places/${PlaceId}/versions?versionType=Published`;
 
     const rRoblox = await fetch(url, {
