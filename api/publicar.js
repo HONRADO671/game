@@ -1,9 +1,17 @@
 export const config = { maxDuration: 60 };
 
 // Banco (Upstash Redis ligado ao projeto no Vercel, aba Storage)
-const urlDb = () => process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
-const tokenDb = () => process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
+// Procura as variáveis do banco, seja qual for o prefixo que o Vercel usou
+// (KV_, UPSTASH_REDIS_, STORAGE_ ...). O token somente leitura é ignorado.
+const achar = (fim) => {
+  const chave = Object.keys(process.env).find((k) => k.endsWith(fim) && process.env[k]);
+  return chave ? process.env[chave] : undefined;
+};
+const urlDb = () => achar("_REST_API_URL") || achar("_REST_URL");
+const tokenDb = () => achar("_REST_API_TOKEN") || achar("_REST_TOKEN");
 const temBanco = () => Boolean(urlDb() && tokenDb());
+const nomesVariaveis = () =>
+  Object.keys(process.env).filter((k) => /KV|UPSTASH|REDIS|REST|STORAGE/i.test(k));
 
 async function redis(comando) {
   const r = await fetch(urlDb(), {
@@ -33,7 +41,11 @@ export default async function handler(req, res) {
       const placeId = String(req.query.placeId || "");
 
       if (!placeId) {
-        return res.status(200).json({ status: "online", armazenamento: temBanco() });
+        return res.status(200).json({
+          status: "online",
+          armazenamento: temBanco(),
+          variaveisVistas: nomesVariaveis(),
+        });
       }
       if (!/^\d+$/.test(placeId)) {
         return res.status(400).json({ status: "erro", erro: "placeId inválido" });
