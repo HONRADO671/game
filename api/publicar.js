@@ -1,6 +1,6 @@
 export const config = { maxDuration: 60 };
 
-// Apenas classes de construção/peças físicas e organizadores
+// Classes físicas e pastas permitidas
 const CLASSES_PERMITIDAS = new Set([
   "Part",
   "WedgePart",
@@ -21,8 +21,6 @@ const esc = (s) =>
     .replace(/'/g, "&apos;");
 
 const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-const c255 = (v) => Math.round(Math.max(0, Math.min(1, v ?? 0)) * 255);
-const packColor = (r, g, b) => ((255 << 24) | (c255(r) << 16) | (c255(g) << 8) | c255(b)) >>> 0;
 
 const cframeXml = (nome, c) =>
   `<CoordinateFrame name="${nome}"><X>${n(c[0])}</X><Y>${n(c[1])}</Y><Z>${n(c[2])}</Z>` +
@@ -31,11 +29,10 @@ const cframeXml = (nome, c) =>
   `<R20>${n(c[9])}</R20><R21>${n(c[10])}</R21><R22>${n(c[11])}</R22></CoordinateFrame>`;
 
 function gerarXmlApenasParts(dadosServicos) {
-  let contador = 10;
+  let contador = 0;
   let totalParts = 0;
   const novoId = () => "RBX" + (++contador);
 
-  // Processa as propriedades exclusivas de peças
   const processarPart = (obj, classe) => {
     let p = `<string name="Name">${esc(obj.Nome || classe)}</string>`;
     const props = obj.Propriedades || {};
@@ -59,13 +56,13 @@ function gerarXmlApenasParts(dadosServicos) {
       const sz = obj.Size ? obj.Size[2] : 2;
       p += `<Vector3 name="size"><X>${n(sx)}</X><Y>${n(sy)}</Y><Z>${n(sz)}</Z></Vector3>`;
 
-      // Cor (Color3uint8)
+      // Cor (Color3 RGB)
       const [r, g, b] = obj.Color || [0.64, 0.64, 0.64];
-      p += `<Color3uint8 name="Color3uint8">${packColor(r, g, b)}</Color3uint8>`;
+      p += `<Color3 name="Color"><R>${n(r)}</R><G>${n(g)}</G><B>${n(b)}</B></Color3>`;
 
-      // Propriedades Físicas Básicas
-      if (props.Anchored) p += `<bool name="Anchored">${props.Anchored.Valor === true}</bool>`;
-      else p += `<bool name="Anchored">true</bool>`;
+      // Propriedades físicas
+      const ancorado = props.Anchored ? props.Anchored.Valor === true : true;
+      p += `<bool name="Anchored">${ancorado}</bool>`;
 
       if (props.CanCollide) p += `<bool name="CanCollide">${props.CanCollide.Valor === true}</bool>`;
       if (props.Transparency) p += `<float name="Transparency">${n(props.Transparency.Valor)}</float>`;
@@ -93,36 +90,24 @@ function gerarXmlApenasParts(dadosServicos) {
     return `<Item class="${esc(classe)}" referent="${novoId()}"><Properties>${processarPart(obj, classe)}</Properties>${filhosXml}</Item>`;
   };
 
-  // Pega apenas o que estiver no Workspace
+  // Pega as peças do Workspace
   const workspaceObj = dadosServicos.Workspace || { Filhos: [] };
   const partsXml = (workspaceObj.Filhos || []).map(converterItem).join("\n");
 
-  const xmlCompleto = `<?xml version="1.0" encoding="utf-8"?>
-<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
-<Meta name="ExplicitAutoJoints">true</Meta>
+  const xmlCompleto = `<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
 <External>null</External>
 <External>nil</External>
-<Item class="Workspace" referent="RBX_WORKSPACE">
-  <Properties>
-    <string name="Name">Workspace</string>
-    <bool name="FilteringEnabled">true</bool>
-  </Properties>
-  <Item class="Terrain" referent="RBX_TERRAIN">
-    <Properties>
-      <string name="Name">Terrain</string>
-      <BinaryString name="SmoothGrid">AQU=</BinaryString>
-    </Properties>
-  </Item>
+<Item class="Workspace" referent="${novoId()}">
+<Properties>
+<string name="Name">Workspace</string>
+<bool name="FilteringEnabled">true</bool>
+</Properties>
 ${partsXml}
 </Item>
-<Item class="Lighting" referent="RBX_LIGHTING"><Properties><string name="Name">Lighting</string></Properties></Item>
-<Item class="ReplicatedStorage" referent="RBX_RS"><Properties><string name="Name">ReplicatedStorage</string></Properties></Item>
-<Item class="ServerScriptService" referent="RBX_SSS"><Properties><string name="Name">ServerScriptService</string></Properties></Item>
-<Item class="ServerStorage" referent="RBX_SS"><Properties><string name="Name">ServerStorage</string></Properties></Item>
-<Item class="StarterGui" referent="RBX_SGUI"><Properties><string name="Name">StarterGui</string></Properties></Item>
-<Item class="StarterPack" referent="RBX_SPACK"><Properties><string name="Name">StarterPack</string></Properties></Item>
-<Item class="StarterPlayer" referent="RBX_SPLAYER"><Properties><string name="Name">StarterPlayer</string></Properties></Item>
-<Item class="Teams" referent="RBX_TEAMS"><Properties><string name="Name">Teams</string></Properties></Item>
+<Item class="Lighting" referent="${novoId()}"><Properties><string name="Name">Lighting</string></Properties></Item>
+<Item class="ReplicatedStorage" referent="${novoId()}"><Properties><string name="Name">ReplicatedStorage</string></Properties></Item>
+<Item class="ServerScriptService" referent="${novoId()}"><Properties><string name="Name">ServerScriptService</string></Properties></Item>
+<Item class="ServerStorage" referent="${novoId()}"><Properties><string name="Name">ServerStorage</string></Properties></Item>
 </roblox>`;
 
   return { xml: xmlCompleto, totalParts };
@@ -136,8 +121,7 @@ async function publicarNoRoblox(universeId, placeId, apiKey, xml) {
     method: "POST",
     headers: {
       "x-api-key": apiKey,
-      "Content-Type": "application/octet-stream",
-      "Content-Length": String(buffer.byteLength),
+      "Content-Type": "application/xml",
     },
     body: buffer,
   });
@@ -155,7 +139,7 @@ async function publicarNoRoblox(universeId, placeId, apiKey, xml) {
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
-    return res.status(200).json({ status: "online", modo: "Apenas Parts" });
+    return res.status(200).json({ status: "online", modo: "Apenas Parts Oficial" });
   }
 
   try {
@@ -199,4 +183,4 @@ export default async function handler(req, res) {
   } catch (e) {
     return res.status(500).json({ status: "erro_500", detalhes: String(e.message || e) });
   }
-          }
+}
