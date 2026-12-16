@@ -1,6 +1,5 @@
 export const config = { maxDuration: 60 };
 
-// Classes visuais, físicas e estruturais permitidas
 const CLASSES_BASEPARTS = new Set([
   "Part", "WedgePart", "CornerWedgePart", "TrussPart",
   "SpawnLocation", "MeshPart", "Seat", "VehicleSeat"
@@ -210,7 +209,6 @@ export default async function handler(req, res) {
       return res.status(400).json({ status: "erro", erro: "Body vazio ou inválido." });
     }
 
-    // aceita tanto PascalCase quanto camelCase
     const servicos = dados.Servicos || dados.servicos;
     if (!servicos) {
       return res.status(400).json({
@@ -263,4 +261,4 @@ export default async function handler(req, res) {
   } catch (e) {
     return res.status(500).json({ status: "erro_500", detalhes: String(e.message || e) });
   }
-          }
+    }
