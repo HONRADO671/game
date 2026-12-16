@@ -49,7 +49,6 @@ function gerarXmlCompleto(dadosServicos) {
     if (ehBasePart) {
       totalParts++;
 
-      // Posição e Rotação (CFrame)
       const px = obj.Position ? obj.Position[0] : 0;
       const py = obj.Position ? obj.Position[1] : 0;
       const pz = obj.Position ? obj.Position[2] : 0;
@@ -59,18 +58,15 @@ function gerarXmlCompleto(dadosServicos) {
         Array.isArray(comps) && comps.length === 12 ? comps : [px, py, pz, 1, 0, 0, 0, 1, 0, 0, 0, 1]
       );
 
-      // Tamanho (Size)
       const sx = obj.Size ? obj.Size[0] : 4;
       const sy = obj.Size ? obj.Size[1] : 1.2;
       const sz = obj.Size ? obj.Size[2] : 2;
       p += `<Vector3 name="size"><X>${n(sx)}</X><Y>${n(sy)}</Y><Z>${n(sz)}</Z></Vector3>`;
 
-      // Cor real da peça (Color3 e Color3uint8 para compatibilidade perfeita)
       const [r, g, b] = obj.Color || [0.64, 0.64, 0.64];
       p += `<Color3 name="Color"><R>${n(r)}</R><G>${n(g)}</G><B>${n(b)}</B></Color3>`;
       p += `<Color3uint8 name="Color3uint8">${packColor(r, g, b)}</Color3uint8>`;
 
-      // TIRA O QUADRICULADO: Força todas as faces a serem lisas (Smooth = 0)
       p += `<token name="TopSurface">0</token>`;
       p += `<token name="BottomSurface">0</token>`;
       p += `<token name="FrontSurface">0</token>`;
@@ -78,12 +74,10 @@ function gerarXmlCompleto(dadosServicos) {
       p += `<token name="LeftSurface">0</token>`;
       p += `<token name="RightSurface">0</token>`;
 
-      // Ancoragem padrão ativa
       const ancorado = props.Anchored ? props.Anchored.Valor === true : true;
       p += `<bool name="Anchored">${ancorado}</bool>`;
     }
 
-    // Processa todas as outras propriedades (Material, Transparência, Brilho, etc.)
     for (const [nome, v] of Object.entries(props)) {
       if (nome.startsWith("@") || !v || nome === "CFrame" || nome === "Color" || nome === "Size") continue;
 
@@ -137,7 +131,6 @@ function gerarXmlCompleto(dadosServicos) {
     return `<Item class="${esc(classe)}" referent="${novoId()}"><Properties>${processarPropriedades(obj, classe)}</Properties>${filhosXml}</Item>`;
   };
 
-  // Processa o Workspace e evita duplicações desnecessárias de Baseplates
   const workspaceObj = dadosServicos.Workspace || { Filhos: [] };
   let baseplateJaAdicionada = false;
 
@@ -150,8 +143,6 @@ function gerarXmlCompleto(dadosServicos) {
   });
 
   const partsXml = filhosLimpos.map(converterItem).join("\n");
-
-  // Processa também iluminação caso exista
   const lightingObj = dadosServicos.Lighting || { Filhos: [] };
   const lightingXml = (lightingObj.Filhos || []).map(converterItem).join("\n");
 
@@ -215,23 +206,42 @@ export default async function handler(req, res) {
   try {
     const dados = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
 
-    if (!dados || typeof dados !== "object" || !dados.Servicos) {
-      return res.status(400).json({ status: "erro", erro: "JSON do mapa inválido (faltou Servicos)" });
+    if (!dados || typeof dados !== "object") {
+      return res.status(400).json({ status: "erro", erro: "Body vazio ou inválido." });
     }
 
-    const placeId = String(dados.PlaceId || "");
-    const universeId = String(dados.UniverseId || "");
+    // aceita tanto PascalCase quanto camelCase
+    const servicos = dados.Servicos || dados.servicos;
+    if (!servicos) {
+      return res.status(400).json({
+        status: "erro",
+        erro: "JSON do mapa inválido (faltou Servicos)",
+        _chavesRecebidas: Object.keys(dados),
+      });
+    }
+
+    const placeId = String(dados.PlaceId || dados.placeId || "");
+    const universeId = String(dados.UniverseId || dados.universeId || "");
 
     if (!/^\d+$/.test(placeId) || !/^\d+$/.test(universeId)) {
-      return res.status(400).json({ status: "erro", erro: "PlaceId ou UniverseId inválidos." });
+      return res.status(400).json({
+        status: "erro",
+        erro: "PlaceId ou UniverseId inválidos.",
+        _placeId: placeId,
+        _universeId: universeId,
+      });
     }
 
-    const apiKey = String(dados.ApiKey || "");
+    const apiKey = String(dados.ApiKey || dados.apiKey || dados.apikey || "");
     if (apiKey.length < 10) {
-      return res.status(400).json({ status: "erro", erro: "Faltou a ApiKey." });
+      return res.status(400).json({
+        status: "erro",
+        erro: "Faltou a ApiKey.",
+        _chavesRecebidas: Object.keys(dados),
+      });
     }
 
-    const { xml, totalParts } = gerarXmlCompleto(dados.Servicos);
+    const { xml, totalParts } = gerarXmlCompleto(servicos);
     const envio = await publicarNoRoblox(universeId, placeId, apiKey, xml);
 
     if (!envio.ok) {
@@ -245,7 +255,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       status: "publicado",
-      nome: dados.Nome || "sem-nome",
+      nome: dados.Nome || dados.nome || "sem-nome",
       versaoRoblox: envio.json ? envio.json.versionNumber : "ok",
       partsPublicadas: totalParts,
       tamanhoXML: xml.length,
@@ -253,4 +263,4 @@ export default async function handler(req, res) {
   } catch (e) {
     return res.status(500).json({ status: "erro_500", detalhes: String(e.message || e) });
   }
-            }
+          }
