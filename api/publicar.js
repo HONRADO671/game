@@ -5,25 +5,63 @@ const CLASSES_BASEPARTS = new Set([
   "SpawnLocation", "MeshPart", "Seat", "VehicleSeat"
 ]);
 
-const CLASSES_PERMITIDAS = new Set([
-  ...CLASSES_BASEPARTS,
-  "Model", "Folder", "Configuration",
-  "Decal", "Texture", "SpecialMesh", "BlockMesh", "CylinderMesh",
-  "PointLight", "SpotLight", "SurfaceLight", "ParticleEmitter",
-  "Highlight", "Attachment", "WeldConstraint", "Sound"
+const CLASSES_SCRIPT = new Set(["Script", "LocalScript", "ModuleScript"]);
+
+// Só ficam de fora classes que não dá para recriar por XML sem dados binários
+// ou que são do runtime/Studio. Qualquer outra classe é publicada.
+const CLASSES_BLOQUEADAS = new Set([
+  "Terrain", "Camera", "Player", "Players",
+  "UnionOperation", "PartOperation", "NegateOperation", "IntersectOperation",
+  "SelectionBox", "SelectionSphere", "Handles", "ArcHandles",
 ]);
 
-const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize", "LightEmission"]);
-const CONTENT = new Set(["MeshId", "TextureID", "SoundId", "Image", "Texture", "CursorIcon"]);
+// Pastas do sandbox que no jogo real são classes próprias
+const ESPECIAIS_STARTER_PLAYER = {
+  StarterPlayerScripts: "StarterPlayerScripts",
+  StarterCharacterScripts: "StarterCharacterScripts",
+};
+
+// Serviços (além do Workspace) cujos filhos são publicados
+const SERVICOS_EXTRAS = [
+  "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService",
+  "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "Teams",
+];
+
+
+
+const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize", "LightEmission", "StarCount"]);
+const CONTENT = new Set([
+  "MeshId", "TextureID", "SoundId", "Image", "Texture", "CursorIcon",
+  "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp",
+  "SunTextureId", "MoonTextureId",
+]);
+
+// Tudo que pertence ao próprio Studio (e não ao mapa do jogador) fica de fora
+const ehDoStudio = (obj) => {
+  const nome = String(obj.Nome || "");
+  const props = obj.Propriedades || {};
+  return (
+    !!props["@StudioFusionSistema"] ||
+    !!props["@StudioFusionIgnore"] ||
+    nome.startsWith("StudioFusion") ||
+    nome.startsWith("Sandbox_") ||
+    nome === "FlyFocus" ||
+    nome === "FlyCameraFocus"
+  );
+};
+
+const CONTROLES = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
 
 const esc = (s) =>
   String(s)
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
+    .replace(CONTROLES, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
+
+const cdata = (s) => String(s).replace(CONTROLES, "").replace(/]]>/g, "]]]]><![CDATA[>");
 
 const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const c255 = (v) => Math.round(Math.max(0, Math.min(1, v ?? 0)) * 255);
@@ -38,12 +76,15 @@ const cframeXml = (nome, c) =>
 function gerarXmlCompleto(dadosServicos) {
   let contador = 0;
   let totalParts = 0;
+  let totalItens = 0;
+  let totalScripts = 0;
+  const ignoradas = {};
   const novoId = () => "RBX" + (++contador);
 
   const processarPropriedades = (obj, classe) => {
     let p = `<string name="Name">${esc(obj.Nome || classe)}</string>`;
     const props = obj.Propriedades || {};
-    const ehBasePart = CLASSES_BASEPARTS.has(classe);
+    const ehBasePart = CLASSES_BASEPARTS.has(classe) || (Array.isArray(obj.Position) && Array.isArray(obj.Size));
 
     if (ehBasePart) {
       totalParts++;
@@ -78,7 +119,10 @@ function gerarXmlCompleto(dadosServicos) {
     }
 
     for (const [nome, v] of Object.entries(props)) {
-      if (nome.startsWith("@") || !v || nome === "CFrame" || nome === "Color" || nome === "Size") continue;
+      if (nome.startsWith("@") || !v) continue;
+      // Nas BaseParts essas três já foram escritas acima
+      if (ehBasePart && (nome === "CFrame" || nome === "Color" || nome === "Size"
+        || nome === "Anchored" || nome === "BrickColor" || nome === "Color3uint8")) continue;
 
       switch (v.Tipo) {
         case "Valor": {
@@ -86,15 +130,22 @@ function gerarXmlCompleto(dadosServicos) {
           if (typeof x === "boolean") {
             p += `<bool name="${nome}">${x === true}</bool>`;
           } else if (typeof x === "string") {
-            if (CONTENT.has(nome)) {
+            if (v.Conteudo === true || CONTENT.has(nome)) {
               if (x) p += `<Content name="${nome}"><url>${esc(x)}</url></Content>`;
             } else {
               p += `<string name="${nome}">${esc(x)}</string>`;
             }
           } else if (typeof x === "number") {
-            p += INTS.has(nome)
-              ? `<int name="${nome}">${Math.round(n(x))}</int>`
-              : `<float name="${nome}">${n(x)}</float>`;
+            const tn = v.TipoNum;
+            if (tn === "int64") {
+              p += `<int64 name="${nome}">${Math.round(n(x))}</int64>`;
+            } else if (tn === "double") {
+              p += `<double name="${nome}">${n(x)}</double>`;
+            } else if (tn === "int" || (!tn && (INTS.has(nome) || (nome === "Value" && classe === "IntValue")))) {
+              p += `<int name="${nome}">${Math.round(n(x))}</int>`;
+            } else {
+              p += `<float name="${nome}">${n(x)}</float>`;
+            }
           }
           break;
         }
@@ -113,23 +164,65 @@ function gerarXmlCompleto(dadosServicos) {
         case "UDim2":
           p += `<UDim2 name="${nome}"><XS>${n(v.XScale)}</XS><XO>${n(v.XOffset)}</XO><YS>${n(v.YScale)}</YS><YO>${n(v.YOffset)}</YO></UDim2>`;
           break;
+        case "UDim":
+          p += `<UDim name="${nome}"><S>${n(v.Scale)}</S><O>${n(v.Offset)}</O></UDim>`;
+          break;
+        case "BrickColor":
+          p += `<int name="${nome}">${Math.round(n(v.Valor))}</int>`;
+          break;
+        case "NumberRange":
+          p += `<NumberRange name="${nome}">${n(v.Min)} ${n(v.Max)} </NumberRange>`;
+          break;
+        case "NumberSequence":
+          if (Array.isArray(v.Pontos)) {
+            p += `<NumberSequence name="${nome}">${v.Pontos.map((k) => `${n(k[0])} ${n(k[1])} ${n(k[2])} `).join("")}</NumberSequence>`;
+          }
+          break;
+        case "ColorSequence":
+          if (Array.isArray(v.Pontos)) {
+            p += `<ColorSequence name="${nome}">${v.Pontos.map((k) => `${n(k[0])} ${n(k[1])} ${n(k[2])} ${n(k[3])} 0 `).join("")}</ColorSequence>`;
+          }
+          break;
+        case "Rect":
+          p += `<Rect2D name="${nome}"><min><X>${n(v.MinX)}</X><Y>${n(v.MinY)}</Y></min><max><X>${n(v.MaxX)}</X><Y>${n(v.MaxY)}</Y></max></Rect2D>`;
+          break;
+        case "CFrame":
+          if (Array.isArray(v.Componentes) && v.Componentes.length === 12) {
+            p += cframeXml(nome, v.Componentes);
+          }
+          break;
       }
+    }
+
+    // Código dos scripts
+    if (CLASSES_SCRIPT.has(classe)) {
+      totalScripts++;
+      p += `<ProtectedString name="Source"><![CDATA[${cdata(obj.Source || "")}]]></ProtectedString>`;
     }
 
     return p;
   };
 
-  const converterItem = (obj) => {
+  const converterItem = (obj, ctx = {}) => {
     if (!obj || typeof obj !== "object") return "";
-    if (obj.Propriedades && obj.Propriedades["@StudioFusionSistema"]) return "";
+    if (ehDoStudio(obj)) return "";
 
-    const classe = obj.Classe || "Part";
-    if (!CLASSES_PERMITIDAS.has(classe)) return "";
+    let classe = obj.Classe || "Part";
+    if (ctx.paiEhStarterPlayer && ESPECIAIS_STARTER_PLAYER[obj.Nome]) {
+      classe = ESPECIAIS_STARTER_PLAYER[obj.Nome];
+    }
 
-    const filhosXml = (obj.Filhos || []).map(converterItem).join("");
+    if (CLASSES_BLOQUEADAS.has(classe)) {
+      ignoradas[classe] = (ignoradas[classe] || 0) + 1;
+      return "";
+    }
+
+    totalItens++;
+    const filhosXml = (obj.Filhos || []).map((f) => converterItem(f)).join("");
     return `<Item class="${esc(classe)}" referent="${novoId()}"><Properties>${processarPropriedades(obj, classe)}</Properties>${filhosXml}</Item>`;
   };
 
+  // ---------- Workspace ----------
   const workspaceObj = dadosServicos.Workspace || { Filhos: [] };
   let baseplateJaAdicionada = false;
 
@@ -141,36 +234,51 @@ function gerarXmlCompleto(dadosServicos) {
     return true;
   });
 
-  const partsXml = filhosLimpos.map(converterItem).join("\n");
+  const propsWorkspace = {};
+  for (const [nome, v] of Object.entries(workspaceObj.Propriedades || {})) {
+    if (nome !== "Name" && nome !== "FilteringEnabled") propsWorkspace[nome] = v;
+  }
+  const workspaceProps = processarPropriedades({ Nome: "Workspace", Propriedades: propsWorkspace }, "Workspace");
+
+  const partsXml = filhosLimpos.map((f) => converterItem(f)).join("\n");
+
+  // ---------- Lighting (propriedades + filhos) ----------
   const lightingObj = dadosServicos.Lighting || { Filhos: [] };
-  const lightingXml = (lightingObj.Filhos || []).map(converterItem).join("\n");
+  const propsLighting = {};
+  for (const [nome, v] of Object.entries(lightingObj.Propriedades || {})) {
+    if (nome !== "Name") propsLighting[nome] = v;
+  }
+  const lightingProps = processarPropriedades({ Nome: "Lighting", Propriedades: propsLighting }, "Lighting");
+  const lightingXml = (lightingObj.Filhos || []).map((f) => converterItem(f)).join("\n");
+
+  // ---------- Demais serviços ----------
+  const servicosXml = SERVICOS_EXTRAS.map((nome) => {
+    const s = dadosServicos[nome] || { Filhos: [] };
+    const ctx = { paiEhStarterPlayer: nome === "StarterPlayer" };
+    const filhos = (s.Filhos || []).map((f) => converterItem(f, ctx)).join("\n");
+    return `<Item class="${nome}" referent="${novoId()}"><Properties><string name="Name">${nome}</string></Properties>${filhos}</Item>`;
+  }).join("\n");
 
   const xmlCompleto = `<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
 <External>null</External>
 <External>nil</External>
 <Item class="Workspace" referent="${novoId()}">
 <Properties>
-<string name="Name">Workspace</string>
+${workspaceProps}
 <bool name="FilteringEnabled">true</bool>
 </Properties>
 ${partsXml}
 </Item>
 <Item class="Lighting" referent="${novoId()}">
 <Properties>
-<string name="Name">Lighting</string>
+${lightingProps}
 </Properties>
 ${lightingXml}
 </Item>
-<Item class="ReplicatedStorage" referent="${novoId()}"><Properties><string name="Name">ReplicatedStorage</string></Properties></Item>
-<Item class="ServerScriptService" referent="${novoId()}"><Properties><string name="Name">ServerScriptService</string></Properties></Item>
-<Item class="ServerStorage" referent="${novoId()}"><Properties><string name="Name">ServerStorage</string></Properties></Item>
-<Item class="StarterGui" referent="${novoId()}"><Properties><string name="Name">StarterGui</string></Properties></Item>
-<Item class="StarterPack" referent="${novoId()}"><Properties><string name="Name">StarterPack</string></Properties></Item>
-<Item class="StarterPlayer" referent="${novoId()}"><Properties><string name="Name">StarterPlayer</string></Properties></Item>
-<Item class="Teams" referent="${novoId()}"><Properties><string name="Name">Teams</string></Properties></Item>
+${servicosXml}
 </roblox>`;
 
-  return { xml: xmlCompleto, totalParts };
+  return { xml: xmlCompleto, totalParts, totalItens, totalScripts, ignoradas };
 }
 
 async function publicarNoRoblox(universeId, placeId, apiKey, xml) {
@@ -196,6 +304,8 @@ async function publicarNoRoblox(universeId, placeId, apiKey, xml) {
 
   return { ok: r.ok, status: r.status, texto, json };
 }
+
+export { gerarXmlCompleto };
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -239,7 +349,7 @@ export default async function handler(req, res) {
       });
     }
 
-    const { xml, totalParts } = gerarXmlCompleto(servicos);
+    const { xml, totalParts, totalItens, totalScripts, ignoradas } = gerarXmlCompleto(servicos);
     const envio = await publicarNoRoblox(universeId, placeId, apiKey, xml);
 
     if (!envio.ok) {
@@ -256,9 +366,12 @@ export default async function handler(req, res) {
       nome: dados.Nome || dados.nome || "sem-nome",
       versaoRoblox: envio.json ? envio.json.versionNumber : "ok",
       partsPublicadas: totalParts,
+      itensPublicados: totalItens,
+      scriptsPublicados: totalScripts,
+      classesIgnoradas: ignoradas,
       tamanhoXML: xml.length,
     });
   } catch (e) {
     return res.status(500).json({ status: "erro_500", detalhes: String(e.message || e) });
   }
-    }
+}
