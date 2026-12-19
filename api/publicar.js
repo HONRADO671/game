@@ -1,4 +1,13 @@
-export const config = { maxDuration: 60 };
+// api/publicar.js
+
+export const config = {
+  maxDuration: 60,
+  api: {
+    bodyParser: {
+      sizeLimit: "10mb",
+    },
+  },
+};
 
 const CLASSES_BASEPARTS = new Set([
   "Part", "WedgePart", "CornerWedgePart", "TrussPart",
@@ -68,7 +77,6 @@ const ehDoStudio = (obj) => {
 };
 
 const CONTROLES = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
-
 const esc = (s) =>
   String(s ?? "")
     .replace(CONTROLES, "")
@@ -119,6 +127,14 @@ function extrairCFrame(v) {
   if (typeof v === "object") {
     const comps = v.Componentes || v.componentes || v.Components || v.components;
     if (Array.isArray(comps) && comps.length === 12) return comps.map(n);
+    if (v.R00 !== undefined || v.r00 !== undefined) {
+      return [
+        v.X ?? v.x ?? 0, v.Y ?? v.y ?? 0, v.Z ?? v.z ?? 0,
+        v.R00 ?? v.r00 ?? 1, v.R01 ?? v.r01 ?? 0, v.R02 ?? v.r02 ?? 0,
+        v.R10 ?? v.r10 ?? 0, v.R11 ?? v.r11 ?? 1, v.R12 ?? v.r12 ?? 0,
+        v.R20 ?? v.r20 ?? 0, v.R21 ?? v.r21 ?? 0, v.R22 ?? v.r22 ?? 1
+      ];
+    }
   }
   return null;
 }
@@ -176,7 +192,7 @@ function gerarXmlCompleto(dadosServicos) {
       p += `<token name="LeftSurface">${getSurface("LeftSurface")}</token>`;
       p += `<token name="RightSurface">${getSurface("RightSurface")}</token>`;
 
-      const rawAnchored = props.Anchored !== undefined ? props.Anchored : obj.Anchored;
+      const rawAnchored = props.Anchored !== undefined ? props.Anchored : (props.SF_Anchored !== undefined ? props.SF_Anchored : obj.Anchored);
       const isAnchored = typeof rawAnchored === "object" ? rawAnchored.Valor === true : (rawAnchored !== false);
       p += `<bool name="Anchored">${isAnchored}</bool>`;
     }
@@ -209,13 +225,16 @@ function gerarXmlCompleto(dadosServicos) {
     }
 
     // Loop genérico de propriedades
-    for (let [nome, v] of Object.entries(props)) {
-      if (nome.startsWith("@") || v === undefined || v === null) continue;
+    for (let [nomeBruto, v] of Object.entries(props)) {
+      if (nomeBruto.startsWith("@") || v === undefined || v === null) continue;
+      const nome = nomeBruto.replace(/^(SF_|SL_)/, "");
+
       if (ehBasePart && [
         "CFrame", "Color", "Color3", "Size", "size", "Position", "position",
         "Anchored", "Color3uint8", "TopSurface", "BottomSurface", "FrontSurface",
         "BackSurface", "LeftSurface", "RightSurface"
       ].includes(nome)) continue;
+
       if (classe.endsWith("Value") && (nome === "Value" || nome === "Valor")) continue;
 
       let tipoDeclarado = v?.Tipo || v?.tipo;
@@ -345,9 +364,10 @@ function gerarXmlCompleto(dadosServicos) {
       totalScripts++;
       const codigoScript =
         obj.Source ?? obj.source ?? obj.Codigo ?? obj.codigo ??
-        props.Source ?? props.source ?? props.Codigo ?? "";
-      p += `<ProtectedString name="Source"><![CDATA[${cdata(codigoScript)}]]></ProtectedString>`;
+        props.Source ?? props.source ?? props.Codigo ??
+        props.SF_Source ?? props.SL_Source ?? "";
 
+      p += `<ProtectedString name="Source"><![CDATA[${cdata(codigoScript)}]]></ProtectedString>`;
       if (props.Disabled !== undefined || obj.Disabled !== undefined) {
         const dis = props.Disabled !== undefined ? props.Disabled : obj.Disabled;
         p += `<bool name="Disabled">${dis === true}</bool>`;
@@ -385,7 +405,6 @@ function gerarXmlCompleto(dadosServicos) {
   // Workspace
   const workspaceObj = dadosServicos.Workspace || dadosServicos.workspace || { Filhos: [] };
   let baseplateJaAdicionada = false;
-
   const filhosLimpos = (workspaceObj.Filhos || workspaceObj.Children || []).filter((item) => {
     const n = item.Nome || item.Name || item.name;
     if (n === "Baseplate") {
@@ -444,7 +463,6 @@ ${servicosXml}
 async function publicarNoRoblox(universeId, placeId, apiKey, xml) {
   const url = `https://apis.roblox.com/universes/v1/${universeId}/places/${placeId}/versions?versionType=Published`;
   const buffer = Buffer.from(xml, "utf-8");
-
   const r = await fetch(url, {
     method: "POST",
     headers: {
@@ -453,7 +471,6 @@ async function publicarNoRoblox(universeId, placeId, apiKey, xml) {
     },
     body: buffer,
   });
-
   const texto = await r.text();
   let json = null;
   try {
@@ -461,24 +478,103 @@ async function publicarNoRoblox(universeId, placeId, apiKey, xml) {
   } catch (e) {
     json = null;
   }
-
   return { ok: r.ok, status: r.status, texto, json };
 }
 
 export { gerarXmlCompleto };
 
 export default async function handler(req, res) {
+  // Configuração CORS para o Roblox
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+
+  if (req.method === "OPTIONS") {
+    return res.status(200).end();
+  }
+
   if (req.method !== "POST") {
     return res.status(200).json({ status: "online", modo: "Editor Completo de Peças" });
   }
 
   try {
-    const dados = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    let dados = req.body;
+    if (typeof dados === "string") {
+      try {
+        dados = JSON.parse(dados);
+      } catch (e) {
+        return res.status(400).json({ status: "erro", erro: "Body não é um JSON válido." });
+      }
+    }
 
     if (!dados || typeof dados !== "object") {
       return res.status(400).json({ status: "erro", erro: "Body vazio ou inválido." });
     }
 
-    const servicos = dados.Servicos || dados.servicos;
+    // Suporte flexível tanto para 'Servicos' quanto para 'dadosMapa'
+    let servicos = dados.Servicos || dados.servicos;
+
     if (!servicos) {
-      return re
+      let lista = dados.dadosMapa || dados.Workspace || dados;
+      if (typeof lista === "string") {
+        try { lista = JSON.parse(lista); } catch (e) {}
+      }
+
+      if (Array.isArray(lista)) {
+        servicos = { Workspace: { Filhos: lista } };
+      } else if (lista && typeof lista === "object") {
+        if (lista.Filhos || lista.Children) {
+          servicos = { Workspace: lista };
+        } else if (lista.Workspace || lista.workspace) {
+          servicos = lista;
+        } else {
+          servicos = { Workspace: { Filhos: [lista] } };
+        }
+      } else {
+        return res.status(400).json({ status: "erro", erro: "Formato de dados não reconhecido." });
+      }
+    }
+
+    // Gera o XML
+    const { xml, totalParts, totalItens, totalScripts, ignoradas } = gerarXmlCompleto(servicos);
+
+    // Chaves da Roblox Open Cloud
+    const UNIVERSE_ID = process.env.ROBLOX_UNIVERSE_ID || dados.universeId;
+    const PLACE_ID = process.env.ROBLOX_PLACE_ID || dados.placeId;
+    const API_KEY = process.env.ROBLOX_OPEN_CLOUD_KEY || process.env.ROBLOX_API_KEY || dados.apiKey;
+
+    if (!UNIVERSE_ID || !PLACE_ID || !API_KEY) {
+      return res.status(200).json({
+        status: "aviso",
+        mensagem: "XML gerado com sucesso, mas variáveis de ambiente (ROBLOX_UNIVERSE_ID, ROBLOX_PLACE_ID, ROBLOX_OPEN_CLOUD_KEY) não estão configuradas na Vercel.",
+        estatisticas: { totalParts, totalItens, totalScripts, ignoradas },
+        tamanhoXml: xml.length
+      });
+    }
+
+    // Envia para o Roblox
+    const resultadoRoblox = await publicarNoRoblox(UNIVERSE_ID, PLACE_ID, API_KEY, xml);
+
+    if (!resultadoRoblox.ok) {
+      return res.status(resultadoRoblox.status).json({
+        status: "erro_roblox",
+        erro: "Erro ao publicar no Roblox Open Cloud",
+        detalhes: resultadoRoblox.json || resultadoRoblox.texto
+      });
+    }
+
+    return res.status(200).json({
+      status: "sucesso",
+      mensagem: "Publicado com sucesso no Roblox!",
+      versaoPublicada: resultadoRoblox.json?.versionNumber || resultadoRoblox.texto,
+      estatisticas: { totalParts, totalItens, totalScripts, ignoradas }
+    });
+
+  } catch (erro) {
+    console.error("[Erro Vercel]:", erro);
+    return res.status(500).json({
+      status: "erro",
+      erro: erro.message || "Erro interno do servidor."
+    });
+  }
+}
