@@ -7,39 +7,56 @@ const CLASSES_BASEPARTS = new Set([
 
 const CLASSES_SCRIPT = new Set(["Script", "LocalScript", "ModuleScript"]);
 
-// Só ficam de fora classes que não dá para recriar por XML sem dados binários
-// ou que são do runtime/Studio. Qualquer outra classe é publicada.
 const CLASSES_BLOQUEADAS = new Set([
   "Terrain", "Camera", "Player", "Players",
   "UnionOperation", "PartOperation", "NegateOperation", "IntersectOperation",
   "SelectionBox", "SelectionSphere", "Handles", "ArcHandles",
 ]);
 
-// Pastas do sandbox que no jogo real são classes próprias
 const ESPECIAIS_STARTER_PLAYER = {
   StarterPlayerScripts: "StarterPlayerScripts",
   StarterCharacterScripts: "StarterCharacterScripts",
 };
 
-// Serviços (além do Workspace) cujos filhos são publicados
 const SERVICOS_EXTRAS = [
   "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService",
   "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "Teams",
 ];
 
+const MAPA_MATERIAIS = {
+  Plastic: 256, SmoothPlastic: 272, Neon: 288, Wood: 512, WoodPlanks: 528,
+  Marble: 784, Slate: 800, Concrete: 816, Granite: 832, Brick: 848,
+  Pebble: 864, Cobblestone: 880, Rock: 896, Sand: 1296, Fabric: 1312,
+  Glass: 1568, ForceField: 1584, Metal: 1040, DiamondPlate: 1056, Foil: 1072,
+  Ice: 1536, Asphalt: 1328, Mud: 1344, Basalt: 1360, Ground: 1376,
+  CrackedLava: 1392, Glacier: 1408, Snow: 1424, Salt: 1440, Limestone: 1456,
+  Pavement: 1472, LeafyGrass: 1280
+};
 
+const MAPA_SHAPES = {
+  Ball: 0, Sphere: 0,
+  Block: 1, Cube: 1,
+  Cylinder: 2,
+  Wedge: 3,
+  CornerWedge: 4
+};
 
-const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize", "LightEmission", "StarCount"]);
+const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize", "LightEmission", "StarCount", "BrickColor", "LayoutOrder"]);
+const DOUBLES = new Set(["TimePosition", "PlaybackRange"]);
+const TOKENS = new Set([
+  "Material", "Shape", "shape", "formFactorRaw", "FormFactor",
+  "BackSurface", "BottomSurface", "FrontSurface", "LeftSurface", "RightSurface", "TopSurface",
+  "Font", "TextXAlignment", "TextYAlignment", "ScaleType", "CameraType"
+]);
 const CONTENT = new Set([
   "MeshId", "TextureID", "SoundId", "Image", "Texture", "CursorIcon",
   "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp",
-  "SunTextureId", "MoonTextureId",
+  "SunTextureId", "MoonTextureId", "LinkedSource"
 ]);
 
-// Tudo que pertence ao próprio Studio (e não ao mapa do jogador) fica de fora
 const ehDoStudio = (obj) => {
-  const nome = String(obj.Nome || "");
-  const props = obj.Propriedades || {};
+  const nome = String(obj.Nome || obj.Name || obj.name || "");
+  const props = obj.Propriedades || obj.Properties || obj.properties || {};
   return (
     !!props["@StudioFusionSistema"] ||
     !!props["@StudioFusionIgnore"] ||
@@ -53,7 +70,7 @@ const ehDoStudio = (obj) => {
 const CONTROLES = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
 
 const esc = (s) =>
-  String(s)
+  String(s ?? "")
     .replace(CONTROLES, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -61,8 +78,7 @@ const esc = (s) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
 
-const cdata = (s) => String(s).replace(CONTROLES, "").replace(/]]>/g, "]]]]><![CDATA[>");
-
+const cdata = (s) => String(s ?? "").replace(CONTROLES, "").replace(/]]>/g, "]]]]><![CDATA[>");
 const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const c255 = (v) => Math.round(Math.max(0, Math.min(1, v ?? 0)) * 255);
 const packColor = (r, g, b) => ((255 << 24) | (c255(r) << 16) | (c255(g) << 8) | c255(b)) >>> 0;
@@ -73,6 +89,48 @@ const cframeXml = (nome, c) =>
   `<R10>${n(c[6])}</R10><R11>${n(c[7])}</R11><R12>${n(c[8])}</R12>` +
   `<R20>${n(c[9])}</R20><R21>${n(c[10])}</R21><R22>${n(c[11])}</R22></CoordinateFrame>`;
 
+function extrairVector3(v) {
+  if (!v) return null;
+  if (Array.isArray(v) && v.length >= 3) return [n(v[0]), n(v[1]), n(v[2])];
+  if (typeof v === "object") {
+    const x = v.X ?? v.x;
+    const y = v.Y ?? v.y;
+    const z = v.Z ?? v.z;
+    if (x !== undefined && y !== undefined && z !== undefined) return [n(x), n(y), n(z)];
+  }
+  return null;
+}
+
+function extrairColor3(v) {
+  if (!v) return null;
+  if (Array.isArray(v) && v.length >= 3) return [n(v[0]), n(v[1]), n(v[2])];
+  if (typeof v === "object") {
+    const r = v.R ?? v.r;
+    const g = v.G ?? v.g;
+    const b = v.B ?? v.b;
+    if (r !== undefined && g !== undefined && b !== undefined) return [n(r), n(g), n(b)];
+  }
+  return null;
+}
+
+function extrairCFrame(v) {
+  if (!v) return null;
+  if (Array.isArray(v) && v.length === 12) return v.map(n);
+  if (typeof v === "object") {
+    const comps = v.Componentes || v.componentes || v.Components || v.components;
+    if (Array.isArray(comps) && comps.length === 12) return comps.map(n);
+  }
+  return null;
+}
+
+function extrairToken(nome, valor) {
+  if (typeof valor === "number") return Math.round(valor);
+  if (nome === "Material" && MAPA_MATERIAIS[valor] !== undefined) return MAPA_MATERIAIS[valor];
+  if ((nome === "Shape" || nome === "shape") && MAPA_SHAPES[valor] !== undefined) return MAPA_SHAPES[valor];
+  const num = Number(valor);
+  return Number.isFinite(num) ? Math.round(num) : 0;
+}
+
 function gerarXmlCompleto(dadosServicos) {
   let contador = 0;
   let totalParts = 0;
@@ -82,122 +140,221 @@ function gerarXmlCompleto(dadosServicos) {
   const novoId = () => "RBX" + (++contador);
 
   const processarPropriedades = (obj, classe) => {
-    let p = `<string name="Name">${esc(obj.Nome || classe)}</string>`;
-    const props = obj.Propriedades || {};
-    const ehBasePart = CLASSES_BASEPARTS.has(classe) || (Array.isArray(obj.Position) && Array.isArray(obj.Size));
+    const nomeInstancia = obj.Nome || obj.Name || obj.name || classe;
+    let p = `<string name="Name">${esc(nomeInstancia)}</string>`;
+    const props = obj.Propriedades || obj.Properties || obj.properties || {};
+
+    const ehBasePart =
+      CLASSES_BASEPARTS.has(classe) ||
+      Array.isArray(obj.Position) ||
+      props.Position !== undefined ||
+      props.CFrame !== undefined;
 
     if (ehBasePart) {
       totalParts++;
+      const rawPos = extrairVector3(obj.Position) || extrairVector3(props.Position) || [0, 0, 0];
+      const rawCF = extrairCFrame(props.CFrame) || extrairCFrame(obj.CFrame);
+      const cfFinal = rawCF || [rawPos[0], rawPos[1], rawPos[2], 1, 0, 0, 0, 1, 0, 0, 0, 1];
+      p += cframeXml("CFrame", cfFinal);
 
-      const px = obj.Position ? obj.Position[0] : 0;
-      const py = obj.Position ? obj.Position[1] : 0;
-      const pz = obj.Position ? obj.Position[2] : 0;
-      const comps = props.CFrame && props.CFrame.Componentes;
-      p += cframeXml(
-        "CFrame",
-        Array.isArray(comps) && comps.length === 12 ? comps : [px, py, pz, 1, 0, 0, 0, 1, 0, 0, 0, 1]
-      );
+      const rawSize = extrairVector3(obj.Size) || extrairVector3(props.Size) || extrairVector3(props.size) || [4, 1.2, 2];
+      p += `<Vector3 name="size"><X>${rawSize[0]}</X><Y>${rawSize[1]}</Y><Z>${rawSize[2]}</Z></Vector3>`;
 
-      const sx = obj.Size ? obj.Size[0] : 4;
-      const sy = obj.Size ? obj.Size[1] : 1.2;
-      const sz = obj.Size ? obj.Size[2] : 2;
-      p += `<Vector3 name="size"><X>${n(sx)}</X><Y>${n(sy)}</Y><Z>${n(sz)}</Z></Vector3>`;
+      const rawColor = extrairColor3(obj.Color) || extrairColor3(props.Color) || extrairColor3(props.Color3) || [0.64, 0.64, 0.64];
+      p += `<Color3 name="Color"><R>${rawColor[0]}</R><G>${rawColor[1]}</G><B>${rawColor[2]}</B></Color3>`;
+      p += `<Color3uint8 name="Color3uint8">${packColor(rawColor[0], rawColor[1], rawColor[2])}</Color3uint8>`;
 
-      const [r, g, b] = obj.Color || [0.64, 0.64, 0.64];
-      p += `<Color3 name="Color"><R>${n(r)}</R><G>${n(g)}</G><B>${n(b)}</B></Color3>`;
-      p += `<Color3uint8 name="Color3uint8">${packColor(r, g, b)}</Color3uint8>`;
+      const getSurface = (sName) => {
+        const val = props[sName];
+        if (val === undefined || val === null) return 0;
+        return typeof val === "object" ? n(val.Valor ?? val.valor) : n(val);
+      };
+      p += `<token name="TopSurface">${getSurface("TopSurface")}</token>`;
+      p += `<token name="BottomSurface">${getSurface("BottomSurface")}</token>`;
+      p += `<token name="FrontSurface">${getSurface("FrontSurface")}</token>`;
+      p += `<token name="BackSurface">${getSurface("BackSurface")}</token>`;
+      p += `<token name="LeftSurface">${getSurface("LeftSurface")}</token>`;
+      p += `<token name="RightSurface">${getSurface("RightSurface")}</token>`;
 
-      p += `<token name="TopSurface">0</token>`;
-      p += `<token name="BottomSurface">0</token>`;
-      p += `<token name="FrontSurface">0</token>`;
-      p += `<token name="BackSurface">0</token>`;
-      p += `<token name="LeftSurface">0</token>`;
-      p += `<token name="RightSurface">0</token>`;
-
-      const ancorado = props.Anchored ? props.Anchored.Valor === true : true;
-      p += `<bool name="Anchored">${ancorado}</bool>`;
+      const rawAnchored = props.Anchored !== undefined ? props.Anchored : obj.Anchored;
+      const isAnchored = typeof rawAnchored === "object" ? rawAnchored.Valor === true : (rawAnchored !== false);
+      p += `<bool name="Anchored">${isAnchored}</bool>`;
     }
 
-    for (const [nome, v] of Object.entries(props)) {
-      if (nome.startsWith("@") || !v) continue;
-      // Nas BaseParts essas três já foram escritas acima
-      if (ehBasePart && (nome === "CFrame" || nome === "Color" || nome === "Size"
-        || nome === "Anchored" || nome === "BrickColor" || nome === "Color3uint8")) continue;
-
-      switch (v.Tipo) {
-        case "Valor": {
-          const x = v.Valor;
-          if (typeof x === "boolean") {
-            p += `<bool name="${nome}">${x === true}</bool>`;
-          } else if (typeof x === "string") {
-            if (v.Conteudo === true || CONTENT.has(nome)) {
-              if (x) p += `<Content name="${nome}"><url>${esc(x)}</url></Content>`;
-            } else {
-              p += `<string name="${nome}">${esc(x)}</string>`;
-            }
-          } else if (typeof x === "number") {
-            const tn = v.TipoNum;
-            if (tn === "int64") {
-              p += `<int64 name="${nome}">${Math.round(n(x))}</int64>`;
-            } else if (tn === "double") {
-              p += `<double name="${nome}">${n(x)}</double>`;
-            } else if (tn === "int" || (!tn && (INTS.has(nome) || (nome === "Value" && classe === "IntValue")))) {
-              p += `<int name="${nome}">${Math.round(n(x))}</int>`;
-            } else {
-              p += `<float name="${nome}">${n(x)}</float>`;
-            }
-          }
+    // ValueObjects
+    const rawVal = props.Value !== undefined ? props.Value : (props.Valor !== undefined ? props.Valor : obj.Value);
+    if (rawVal !== undefined && classe.endsWith("Value")) {
+      const v = typeof rawVal === "object" && rawVal.Valor !== undefined ? rawVal.Valor : rawVal;
+      switch (classe) {
+        case "StringValue": p += `<string name="Value">${esc(v)}</string>`; break;
+        case "IntValue": p += `<int name="Value">${Math.round(n(v))}</int>`; break;
+        case "NumberValue": p += `<double name="Value">${n(v)}</double>`; break;
+        case "BoolValue": p += `<bool name="Value">${v === true || v === "true"}</bool>`; break;
+        case "Color3Value": {
+          const col = extrairColor3(v) || [1, 1, 1];
+          p += `<Color3 name="Value"><R>${col[0]}</R><G>${col[1]}</G><B>${col[2]}</B></Color3>`;
           break;
         }
-        case "Enum":
-          p += `<token name="${nome === "Shape" ? "shape" : nome}">${Math.round(n(v.Valor))}</token>`;
+        case "Vector3Value": {
+          const vec = extrairVector3(v) || [0, 0, 0];
+          p += `<Vector3 name="Value"><X>${vec[0]}</X><Y>${vec[1]}</Y><Z>${vec[2]}</Z></Vector3>`;
           break;
-        case "Color3":
-          p += `<Color3 name="${nome}"><R>${n(v.R)}</R><G>${n(v.G)}</G><B>${n(v.B)}</B></Color3>`;
+        }
+        case "CFrameValue": {
+          const cf = extrairCFrame(v) || [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+          p += cframeXml("Value", cf);
           break;
-        case "Vector3":
-          p += `<Vector3 name="${nome}"><X>${n(v.X)}</X><Y>${n(v.Y)}</Y><Z>${n(v.Z)}</Z></Vector3>`;
-          break;
-        case "Vector2":
-          p += `<Vector2 name="${nome}"><X>${n(v.X)}</X><Y>${n(v.Y)}</Y></Vector2>`;
-          break;
-        case "UDim2":
-          p += `<UDim2 name="${nome}"><XS>${n(v.XScale)}</XS><XO>${n(v.XOffset)}</XO><YS>${n(v.YScale)}</YS><YO>${n(v.YOffset)}</YO></UDim2>`;
-          break;
-        case "UDim":
-          p += `<UDim name="${nome}"><S>${n(v.Scale)}</S><O>${n(v.Offset)}</O></UDim>`;
-          break;
-        case "BrickColor":
-          p += `<int name="${nome}">${Math.round(n(v.Valor))}</int>`;
-          break;
-        case "NumberRange":
-          p += `<NumberRange name="${nome}">${n(v.Min)} ${n(v.Max)} </NumberRange>`;
-          break;
-        case "NumberSequence":
-          if (Array.isArray(v.Pontos)) {
-            p += `<NumberSequence name="${nome}">${v.Pontos.map((k) => `${n(k[0])} ${n(k[1])} ${n(k[2])} `).join("")}</NumberSequence>`;
-          }
-          break;
-        case "ColorSequence":
-          if (Array.isArray(v.Pontos)) {
-            p += `<ColorSequence name="${nome}">${v.Pontos.map((k) => `${n(k[0])} ${n(k[1])} ${n(k[2])} ${n(k[3])} 0 `).join("")}</ColorSequence>`;
-          }
-          break;
-        case "Rect":
-          p += `<Rect2D name="${nome}"><min><X>${n(v.MinX)}</X><Y>${n(v.MinY)}</Y></min><max><X>${n(v.MaxX)}</X><Y>${n(v.MaxY)}</Y></max></Rect2D>`;
-          break;
-        case "CFrame":
-          if (Array.isArray(v.Componentes) && v.Componentes.length === 12) {
-            p += cframeXml(nome, v.Componentes);
-          }
-          break;
+        }
       }
     }
 
-    // Código dos scripts
+    // Loop genérico de propriedades
+    for (let [nome, v] of Object.entries(props)) {
+      if (nome.startsWith("@") || v === undefined || v === null) continue;
+      if (ehBasePart && [
+        "CFrame", "Color", "Color3", "Size", "size", "Position", "position",
+        "Anchored", "Color3uint8", "TopSurface", "BottomSurface", "FrontSurface",
+        "BackSurface", "LeftSurface", "RightSurface"
+      ].includes(nome)) continue;
+      if (classe.endsWith("Value") && (nome === "Value" || nome === "Valor")) continue;
+
+      let tipoDeclarado = v?.Tipo || v?.tipo;
+      let valor = (v && typeof v === "object" && (v.Valor !== undefined || v.valor !== undefined))
+        ? (v.Valor ?? v.valor)
+        : v;
+
+      if (tipoDeclarado) {
+        switch (tipoDeclarado) {
+          case "Valor": {
+            if (typeof valor === "boolean") {
+              p += `<bool name="${nome}">${valor === true}</bool>`;
+            } else if (typeof valor === "string") {
+              if (v.Conteudo === true || CONTENT.has(nome)) {
+                if (valor) p += `<Content name="${nome}"><url>${esc(valor)}</url></Content>`;
+              } else {
+                p += `<string name="${nome}">${esc(valor)}</string>`;
+              }
+            } else if (typeof valor === "number") {
+              if (TOKENS.has(nome) || nome === "Shape") {
+                p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
+              } else if (v.TipoNum === "int64") {
+                p += `<int64 name="${nome}">${Math.round(n(valor))}</int64>`;
+              } else if (v.TipoNum === "double" || DOUBLES.has(nome)) {
+                p += `<double name="${nome}">${n(valor)}</double>`;
+              } else if (v.TipoNum === "int" || INTS.has(nome)) {
+                p += `<int name="${nome}">${Math.round(n(valor))}</int>`;
+              } else {
+                p += `<float name="${nome}">${n(valor)}</float>`;
+              }
+            }
+            break;
+          }
+          case "Enum":
+            p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
+            break;
+          case "Color3": {
+            const col = extrairColor3(v) || extrairColor3(valor) || [1, 1, 1];
+            p += `<Color3 name="${nome}"><R>${col[0]}</R><G>${col[1]}</G><B>${col[2]}</B></Color3>`;
+            break;
+          }
+          case "Vector3": {
+            const vec = extrairVector3(v) || extrairVector3(valor) || [0, 0, 0];
+            p += `<Vector3 name="${nome}"><X>${vec[0]}</X><Y>${vec[1]}</Y><Z>${vec[2]}</Z></Vector3>`;
+            break;
+          }
+          case "Vector2": {
+            const vx = n(v.X ?? valor?.[0]);
+            const vy = n(v.Y ?? valor?.[1]);
+            p += `<Vector2 name="${nome}"><X>${vx}</X><Y>${vy}</Y></Vector2>`;
+            break;
+          }
+          case "UDim2": {
+            const xs = n(v.XScale ?? valor?.XScale ?? valor?.XS);
+            const xo = n(v.XOffset ?? valor?.XOffset ?? valor?.XO);
+            const ys = n(v.YScale ?? valor?.YScale ?? valor?.YS);
+            const yo = n(v.YOffset ?? valor?.YOffset ?? valor?.YO);
+            p += `<UDim2 name="${nome}"><XS>${xs}</XS><XO>${xo}</XO><YS>${ys}</YS><YO>${yo}</YO></UDim2>`;
+            break;
+          }
+          case "UDim": {
+            const s = n(v.Scale ?? valor?.Scale ?? valor?.S);
+            const o = n(v.Offset ?? valor?.Offset ?? valor?.O);
+            p += `<UDim name="${nome}"><S>${s}</S><O>${o}</O></UDim>`;
+            break;
+          }
+          case "BrickColor":
+            p += `<int name="${nome}">${Math.round(n(valor))}</int>`;
+            break;
+          case "NumberRange":
+            p += `<NumberRange name="${nome}">${n(v.Min)} ${n(v.Max)} </NumberRange>`;
+            break;
+          case "NumberSequence":
+            if (Array.isArray(v.Pontos)) {
+              p += `<NumberSequence name="${nome}">${v.Pontos.map((k) => `${n(k[0])} ${n(k[1])} ${n(k[2])} `).join("")}</NumberSequence>`;
+            }
+            break;
+          case "ColorSequence":
+            if (Array.isArray(v.Pontos)) {
+              p += `<ColorSequence name="${nome}">${v.Pontos.map((k) => `${n(k[0])} ${n(k[1])} ${n(k[2])} ${n(k[3])} 0 `).join("")}</ColorSequence>`;
+            }
+            break;
+          case "Rect":
+            p += `<Rect2D name="${nome}"><min><X>${n(v.MinX)}</X><Y>${n(v.MinY)}</Y></min><max><X>${n(v.MaxX)}</X><Y>${n(v.MaxY)}</Y></max></Rect2D>`;
+            break;
+          case "CFrame": {
+            const cf = extrairCFrame(v) || extrairCFrame(valor);
+            if (cf) p += cframeXml(nome, cf);
+            break;
+          }
+        }
+      } else {
+        if (typeof valor === "boolean") {
+          p += `<bool name="${nome}">${valor === true}</bool>`;
+        } else if (typeof valor === "string") {
+          if (CONTENT.has(nome)) {
+            p += `<Content name="${nome}"><url>${esc(valor)}</url></Content>`;
+          } else if (TOKENS.has(nome) || nome === "Shape") {
+            p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
+          } else {
+            p += `<string name="${nome}">${esc(valor)}</string>`;
+          }
+        } else if (typeof valor === "number") {
+          if (TOKENS.has(nome) || nome === "Shape") {
+            p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
+          } else if (INTS.has(nome)) {
+            p += `<int name="${nome}">${Math.round(n(valor))}</int>`;
+          } else if (DOUBLES.has(nome)) {
+            p += `<double name="${nome}">${n(valor)}</double>`;
+          } else {
+            p += `<float name="${nome}">${n(valor)}</float>`;
+          }
+        } else if (Array.isArray(valor)) {
+          if (valor.length === 2) {
+            p += `<Vector2 name="${nome}"><X>${n(valor[0])}</X><Y>${n(valor[1])}</Y></Vector2>`;
+          } else if (valor.length === 3) {
+            p += `<Vector3 name="${nome}"><X>${n(valor[0])}</X><Y>${n(valor[1])}</Y><Z>${n(valor[2])}</Z></Vector3>`;
+          } else if (valor.length === 12) {
+            p += cframeXml(nome, valor);
+          }
+        }
+      }
+    }
+
+    // Scripts
     if (CLASSES_SCRIPT.has(classe)) {
       totalScripts++;
-      p += `<ProtectedString name="Source"><![CDATA[${cdata(obj.Source || "")}]]></ProtectedString>`;
+      const codigoScript =
+        obj.Source ?? obj.source ?? obj.Codigo ?? obj.codigo ??
+        props.Source ?? props.source ?? props.Codigo ?? "";
+      p += `<ProtectedString name="Source"><![CDATA[${cdata(codigoScript)}]]></ProtectedString>`;
+
+      if (props.Disabled !== undefined || obj.Disabled !== undefined) {
+        const dis = props.Disabled !== undefined ? props.Disabled : obj.Disabled;
+        p += `<bool name="Disabled">${dis === true}</bool>`;
+      } else if (props.Enabled !== undefined || obj.Enabled !== undefined) {
+        const en = props.Enabled !== undefined ? props.Enabled : obj.Enabled;
+        p += `<bool name="Disabled">${en === false}</bool>`;
+      }
     }
 
     return p;
@@ -207,9 +364,11 @@ function gerarXmlCompleto(dadosServicos) {
     if (!obj || typeof obj !== "object") return "";
     if (ehDoStudio(obj)) return "";
 
-    let classe = obj.Classe || "Part";
-    if (ctx.paiEhStarterPlayer && ESPECIAIS_STARTER_PLAYER[obj.Nome]) {
-      classe = ESPECIAIS_STARTER_PLAYER[obj.Nome];
+    let classe = obj.Classe || obj.ClassName || obj.classe || "Part";
+    const nome = obj.Nome || obj.Name || obj.name || "";
+
+    if (ctx.paiEhStarterPlayer && ESPECIAIS_STARTER_PLAYER[nome]) {
+      classe = ESPECIAIS_STARTER_PLAYER[nome];
     }
 
     if (CLASSES_BLOQUEADAS.has(classe)) {
@@ -218,16 +377,18 @@ function gerarXmlCompleto(dadosServicos) {
     }
 
     totalItens++;
-    const filhosXml = (obj.Filhos || []).map((f) => converterItem(f)).join("");
+    const filhos = obj.Filhos || obj.Children || obj.filhos || [];
+    const filhosXml = filhos.map((f) => converterItem(f)).join("");
     return `<Item class="${esc(classe)}" referent="${novoId()}"><Properties>${processarPropriedades(obj, classe)}</Properties>${filhosXml}</Item>`;
   };
 
-  // ---------- Workspace ----------
-  const workspaceObj = dadosServicos.Workspace || { Filhos: [] };
+  // Workspace
+  const workspaceObj = dadosServicos.Workspace || dadosServicos.workspace || { Filhos: [] };
   let baseplateJaAdicionada = false;
 
-  const filhosLimpos = (workspaceObj.Filhos || []).filter((item) => {
-    if (item.Nome === "Baseplate") {
+  const filhosLimpos = (workspaceObj.Filhos || workspaceObj.Children || []).filter((item) => {
+    const n = item.Nome || item.Name || item.name;
+    if (n === "Baseplate") {
       if (baseplateJaAdicionada) return false;
       baseplateJaAdicionada = true;
     }
@@ -235,27 +396,26 @@ function gerarXmlCompleto(dadosServicos) {
   });
 
   const propsWorkspace = {};
-  for (const [nome, v] of Object.entries(workspaceObj.Propriedades || {})) {
+  for (const [nome, v] of Object.entries(workspaceObj.Propriedades || workspaceObj.Properties || {})) {
     if (nome !== "Name" && nome !== "FilteringEnabled") propsWorkspace[nome] = v;
   }
   const workspaceProps = processarPropriedades({ Nome: "Workspace", Propriedades: propsWorkspace }, "Workspace");
-
   const partsXml = filhosLimpos.map((f) => converterItem(f)).join("\n");
 
-  // ---------- Lighting (propriedades + filhos) ----------
-  const lightingObj = dadosServicos.Lighting || { Filhos: [] };
+  // Lighting
+  const lightingObj = dadosServicos.Lighting || dadosServicos.lighting || { Filhos: [] };
   const propsLighting = {};
-  for (const [nome, v] of Object.entries(lightingObj.Propriedades || {})) {
+  for (const [nome, v] of Object.entries(lightingObj.Propriedades || lightingObj.Properties || {})) {
     if (nome !== "Name") propsLighting[nome] = v;
   }
   const lightingProps = processarPropriedades({ Nome: "Lighting", Propriedades: propsLighting }, "Lighting");
-  const lightingXml = (lightingObj.Filhos || []).map((f) => converterItem(f)).join("\n");
+  const lightingXml = (lightingObj.Filhos || lightingObj.Children || []).map((f) => converterItem(f)).join("\n");
 
-  // ---------- Demais serviços ----------
+  // Demais Serviços
   const servicosXml = SERVICOS_EXTRAS.map((nome) => {
     const s = dadosServicos[nome] || { Filhos: [] };
     const ctx = { paiEhStarterPlayer: nome === "StarterPlayer" };
-    const filhos = (s.Filhos || []).map((f) => converterItem(f, ctx)).join("\n");
+    const filhos = (s.Filhos || s.Children || []).map((f) => converterItem(f, ctx)).join("\n");
     return `<Item class="${nome}" referent="${novoId()}"><Properties><string name="Name">${nome}</string></Properties>${filhos}</Item>`;
   }).join("\n");
 
@@ -321,57 +481,4 @@ export default async function handler(req, res) {
 
     const servicos = dados.Servicos || dados.servicos;
     if (!servicos) {
-      return res.status(400).json({
-        status: "erro",
-        erro: "JSON do mapa inválido (faltou Servicos)",
-        _chavesRecebidas: Object.keys(dados),
-      });
-    }
-
-    const placeId = String(dados.PlaceId || dados.placeId || "");
-    const universeId = String(dados.UniverseId || dados.universeId || "");
-
-    if (!/^\d+$/.test(placeId) || !/^\d+$/.test(universeId)) {
-      return res.status(400).json({
-        status: "erro",
-        erro: "PlaceId ou UniverseId inválidos.",
-        _placeId: placeId,
-        _universeId: universeId,
-      });
-    }
-
-    const apiKey = String(dados.ApiKey || dados.apiKey || dados.apikey || "");
-    if (apiKey.length < 10) {
-      return res.status(400).json({
-        status: "erro",
-        erro: "Faltou a ApiKey.",
-        _chavesRecebidas: Object.keys(dados),
-      });
-    }
-
-    const { xml, totalParts, totalItens, totalScripts, ignoradas } = gerarXmlCompleto(servicos);
-    const envio = await publicarNoRoblox(universeId, placeId, apiKey, xml);
-
-    if (!envio.ok) {
-      return res.status(400).json({
-        status: "erro_publicar",
-        erro: envio.texto,
-        httpRoblox: envio.status,
-        parts: totalParts,
-      });
-    }
-
-    return res.status(200).json({
-      status: "publicado",
-      nome: dados.Nome || dados.nome || "sem-nome",
-      versaoRoblox: envio.json ? envio.json.versionNumber : "ok",
-      partsPublicadas: totalParts,
-      itensPublicados: totalItens,
-      scriptsPublicados: totalScripts,
-      classesIgnoradas: ignoradas,
-      tamanhoXML: xml.length,
-    });
-  } catch (e) {
-    return res.status(500).json({ status: "erro_500", detalhes: String(e.message || e) });
-  }
-}
+      return re
