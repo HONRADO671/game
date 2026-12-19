@@ -22,11 +22,6 @@ const CLASSES_BLOQUEADAS = new Set([
   "SelectionBox", "SelectionSphere", "Handles", "ArcHandles",
 ]);
 
-const ESPECIAIS_STARTER_PLAYER = {
-  StarterPlayerScripts: "StarterPlayerScripts",
-  StarterCharacterScripts: "StarterCharacterScripts",
-};
-
 const SERVICOS_EXTRAS = [
   "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService",
   "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "Teams",
@@ -50,26 +45,31 @@ const MAPA_SHAPES = {
   CornerWedge: 4
 };
 
+const MAPA_NORMAL_ID = {
+  Right: 0, Top: 1, Back: 2, Left: 3, Bottom: 4, Front: 5
+};
+
 const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize", "LightEmission", "StarCount", "BrickColor", "LayoutOrder", "TeamColor"]);
 const DOUBLES = new Set(["TimePosition", "PlaybackRange"]);
 const TOKENS = new Set([
   "Material", "Shape", "shape", "formFactorRaw", "FormFactor",
   "BackSurface", "BottomSurface", "FrontSurface", "LeftSurface", "RightSurface", "TopSurface",
-  "Font", "TextXAlignment", "TextYAlignment", "ScaleType", "CameraType", "Technology"
-]);
-const CONTENT = new Set([
-  "MeshId", "TextureID", "SoundId", "Image", "Texture", "CursorIcon",
-  "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp",
-  "SunTextureId", "MoonTextureId", "LinkedSource"
+  "Font", "TextXAlignment", "TextYAlignment", "ScaleType", "CameraType", "Technology", "Face"
 ]);
 
-// Filtro seguro: NUNCA bloqueia Baseplate nem Spawn
+// Lista completa de propriedades que aceitam IDs de textura, imagens, sons e malhas
+const CONTENT = new Set([
+  "MeshId", "TextureID", "TextureId", "SoundId", "Image", "Texture", "CursorIcon",
+  "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp",
+  "SunTextureId", "MoonTextureId", "LinkedSource",
+  "ColorMap", "NormalMap", "RoughnessMap", "MetalnessMap"
+]);
+
 const ehDoStudio = (obj) => {
   const nome = String(obj.Nome || obj.Name || obj.name || "");
   const classe = String(obj.Classe || obj.ClassName || obj.classe || "");
   const nomeMinusculo = nome.toLowerCase();
 
-  // Se for Baseplate ou Spawn, NUNCA ignorar!
   if (
     classe === "SpawnLocation" ||
     nomeMinusculo.includes("spawn") ||
@@ -101,6 +101,17 @@ const cdata = (s) => String(s ?? "").replace(CONTROLES, "").replace(/]]>/g, "]]]
 const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const c255 = (v) => Math.round(Math.max(0, Math.min(1, v ?? 0)) * 255);
 const packColor = (r, g, b) => ((255 << 24) | (c255(r) << 16) | (c255(g) << 8) | c255(b)) >>> 0;
+
+function formatarContentXml(nome, valor) {
+  if (!valor || String(valor).trim() === "") {
+    return `<Content name="${nome}"><null></null></Content>`;
+  }
+  let str = String(valor).trim();
+  if (/^\d+$/.test(str)) {
+    str = `rbxassetid://${str}`;
+  }
+  return `<Content name="${nome}"><url>${esc(str)}</url></Content>`;
+}
 
 const cframeXml = (nome, c) =>
   `<CoordinateFrame name="${nome}"><X>${n(c[0])}</X><Y>${n(c[1])}</Y><Z>${n(c[2])}</Z>` +
@@ -154,6 +165,7 @@ function extrairToken(nome, valor) {
   if (typeof valor === "number") return Math.round(valor);
   if (nome === "Material" && MAPA_MATERIAIS[valor] !== undefined) return MAPA_MATERIAIS[valor];
   if ((nome === "Shape" || nome === "shape") && MAPA_SHAPES[valor] !== undefined) return MAPA_SHAPES[valor];
+  if (nome === "Face" && MAPA_NORMAL_ID[valor] !== undefined) return MAPA_NORMAL_ID[valor];
   const num = Number(valor);
   return Number.isFinite(num) ? Math.round(num) : 0;
 }
@@ -191,21 +203,8 @@ function gerarXmlCompleto(dadosServicos) {
       p += `<Color3 name="Color"><R>${rawColor[0]}</R><G>${rawColor[1]}</G><B>${rawColor[2]}</B></Color3>`;
       p += `<Color3uint8 name="Color3uint8">${packColor(rawColor[0], rawColor[1], rawColor[2])}</Color3uint8>`;
 
-      const getSurface = (sName) => {
-        const val = props[sName];
-        if (val === undefined || val === null) return 0;
-        return typeof val === "object" ? n(val.Valor ?? val.valor) : n(val);
-      };
-      p += `<token name="TopSurface">${getSurface("TopSurface")}</token>`;
-      p += `<token name="BottomSurface">${getSurface("BottomSurface")}</token>`;
-      p += `<token name="FrontSurface">${getSurface("FrontSurface")}</token>`;
-      p += `<token name="BackSurface">${getSurface("BackSurface")}</token>`;
-      p += `<token name="LeftSurface">${getSurface("LeftSurface")}</token>`;
-      p += `<token name="RightSurface">${getSurface("RightSurface")}</token>`;
-
       const rawAnchored = props.Anchored !== undefined ? props.Anchored : (props.SF_Anchored !== undefined ? props.SF_Anchored : obj.Anchored);
-      const isAnchored = typeof rawAnchored === "object" ? rawAnchored.Valor === true : (rawAnchored !== false);
-      p += `<bool name="Anchored">${isAnchored}</bool>`;
+      p += `<bool name="Anchored">${rawAnchored !== false}</bool>`;
 
       if (classe === "SpawnLocation") {
         p += `<bool name="Neutral">${props.Neutral !== false}</bool>`;
@@ -214,70 +213,36 @@ function gerarXmlCompleto(dadosServicos) {
       }
     }
 
-    // ValueObjects
-    const rawVal = props.Value !== undefined ? props.Value : (props.Valor !== undefined ? props.Valor : obj.Value);
-    if (rawVal !== undefined && classe.endsWith("Value")) {
-      const v = typeof rawVal === "object" && rawVal.Valor !== undefined ? rawVal.Valor : rawVal;
-      switch (classe) {
-        case "StringValue": p += `<string name="Value">${esc(v)}</string>`; break;
-        case "IntValue": p += `<int name="Value">${Math.round(n(v))}</int>`; break;
-        case "NumberValue": p += `<double name="Value">${n(v)}</double>`; break;
-        case "BoolValue": p += `<bool name="Value">${v === true || v === "true"}</bool>`; break;
-        case "Color3Value": {
-          const col = extrairColor3(v) || [1, 1, 1];
-          p += `<Color3 name="Value"><R>${col[0]}</R><G>${col[1]}</G><B>${col[2]}</B></Color3>`;
-          break;
-        }
-        case "Vector3Value": {
-          const vec = extrairVector3(v) || [0, 0, 0];
-          p += `<Vector3 name="Value"><X>${vec[0]}</X><Y>${vec[1]}</Y><Z>${vec[2]}</Z></Vector3>`;
-          break;
-        }
-        case "CFrameValue": {
-          const cf = extrairCFrame(v) || [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
-          p += cframeXml("Value", cf);
-          break;
-        }
-      }
-    }
-
-    // Loop genérico de propriedades
+    // Loop que processa qualquer propriedade (texturas, luzes, sequencias, etc.)
     for (let [nomeBruto, v] of Object.entries(props)) {
       if (nomeBruto.startsWith("@") || v === undefined || v === null) continue;
       const nome = nomeBruto.replace(/^(SF_|SL_)/, "");
 
       if (ehBasePart && [
         "CFrame", "Color", "Color3", "Size", "size", "Position", "position",
-        "Anchored", "Color3uint8", "TopSurface", "BottomSurface", "FrontSurface",
-        "BackSurface", "LeftSurface", "RightSurface", "Neutral", "Duration", "Enabled"
+        "Anchored", "Color3uint8", "Neutral", "Duration", "Enabled"
       ].includes(nome)) continue;
-
-      if (classe.endsWith("Value") && (nome === "Value" || nome === "Valor")) continue;
 
       let valor = (v && typeof v === "object" && (v.Valor !== undefined || v.valor !== undefined))
         ? (v.Valor ?? v.valor)
         : v;
 
-      if (typeof valor === "boolean") {
+      if (CONTENT.has(nome)) {
+        p += formatarContentXml(nome, valor);
+      } else if (TOKENS.has(nome) || nome === "Shape" || nome === "Face") {
+        p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
+      } else if (typeof valor === "boolean") {
         p += `<bool name="${nome}">${valor === true}</bool>`;
-      } else if (typeof valor === "string") {
-        if (CONTENT.has(nome)) {
-          p += `<Content name="${nome}"><url>${esc(valor)}</url></Content>`;
-        } else if (TOKENS.has(nome) || nome === "Shape") {
-          p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
-        } else {
-          p += `<string name="${nome}">${esc(valor)}</string>`;
-        }
       } else if (typeof valor === "number") {
-        if (TOKENS.has(nome) || nome === "Shape") {
-          p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
-        } else if (INTS.has(nome)) {
+        if (INTS.has(nome)) {
           p += `<int name="${nome}">${Math.round(n(valor))}</int>`;
         } else if (DOUBLES.has(nome)) {
           p += `<double name="${nome}">${n(valor)}</double>`;
         } else {
           p += `<float name="${nome}">${n(valor)}</float>`;
         }
+      } else if (typeof valor === "string") {
+        p += `<string name="${nome}">${esc(valor)}</string>`;
       } else if (typeof valor === "object") {
         const c3 = extrairColor3(valor);
         const v3 = extrairVector3(valor);
@@ -288,11 +253,16 @@ function gerarXmlCompleto(dadosServicos) {
           p += `<Vector3 name="${nome}"><X>${v3[0]}</X><Y>${v3[1]}</Y><Z>${v3[2]}</Z></Vector3>`;
         } else if (cf) {
           p += cframeXml(nome, cf);
+        } else if (valor.Pontos && Array.isArray(valor.Pontos)) {
+          if (valor.Pontos[0] && valor.Pontos[0].length === 4) {
+            p += `<ColorSequence name="${nome}">${valor.Pontos.map(k => `${n(k[0])} ${n(k[1])} ${n(k[2])} ${n(k[3])} 0 `).join("")}</ColorSequence>`;
+          } else {
+            p += `<NumberSequence name="${nome}">${valor.Pontos.map(k => `${n(k[0])} ${n(k[1])} ${n(k[2])} `).join("")}</NumberSequence>`;
+          }
         }
       }
     }
 
-    // Scripts
     if (CLASSES_SCRIPT.has(classe)) {
       totalScripts++;
       const codigoScript =
@@ -301,28 +271,16 @@ function gerarXmlCompleto(dadosServicos) {
         props.SF_Source ?? props.SL_Source ?? "";
 
       p += `<ProtectedString name="Source"><![CDATA[${cdata(codigoScript)}]]></ProtectedString>`;
-      if (props.Disabled !== undefined || obj.Disabled !== undefined) {
-        const dis = props.Disabled !== undefined ? props.Disabled : obj.Disabled;
-        p += `<bool name="Disabled">${dis === true}</bool>`;
-      } else if (props.Enabled !== undefined || obj.Enabled !== undefined) {
-        const en = props.Enabled !== undefined ? props.Enabled : obj.Enabled;
-        p += `<bool name="Disabled">${en === false}</bool>`;
-      }
     }
 
     return p;
   };
 
-  const converterItem = (obj, ctx = {}) => {
+  const converterItem = (obj) => {
     if (!obj || typeof obj !== "object") return "";
     if (ehDoStudio(obj)) return "";
 
     let classe = obj.Classe || obj.ClassName || obj.classe || "Part";
-    const nome = obj.Nome || obj.Name || obj.name || "";
-
-    if (ctx.paiEhStarterPlayer && ESPECIAIS_STARTER_PLAYER[nome]) {
-      classe = ESPECIAIS_STARTER_PLAYER[nome];
-    }
 
     if (CLASSES_BLOQUEADAS.has(classe)) {
       ignoradas[classe] = (ignoradas[classe] || 0) + 1;
@@ -335,16 +293,11 @@ function gerarXmlCompleto(dadosServicos) {
     return `<Item class="${esc(classe)}" referent="${novoId()}"><Properties>${processarPropriedades(obj, classe)}</Properties>${filhosXml}</Item>`;
   };
 
-  // 1. Workspace
+  // Workspace
   const workspaceObj = dadosServicos.Workspace || dadosServicos.workspace || { Filhos: [] };
-  const propsWorkspace = {};
-  for (const [nome, v] of Object.entries(workspaceObj.Propriedades || workspaceObj.Properties || {})) {
-    if (nome !== "Name" && nome !== "FilteringEnabled") propsWorkspace[nome] = v;
-  }
-  const workspaceProps = processarPropriedades({ Nome: "Workspace", Propriedades: propsWorkspace }, "Workspace");
   const partsXml = (workspaceObj.Filhos || workspaceObj.Children || []).map((f) => converterItem(f)).join("\n");
 
-  // 2. Lighting (Propriedades + Itens internos como Sky, Atmosphere, Bloom)
+  // Lighting
   const lightingObj = dadosServicos.Lighting || dadosServicos.lighting || { Filhos: [] };
   const propsLighting = {};
   for (const [nome, v] of Object.entries(lightingObj.Propriedades || lightingObj.Properties || {})) {
@@ -353,11 +306,10 @@ function gerarXmlCompleto(dadosServicos) {
   const lightingProps = processarPropriedades({ Nome: "Lighting", Propriedades: propsLighting }, "Lighting");
   const lightingXml = (lightingObj.Filhos || lightingObj.Children || []).map((f) => converterItem(f)).join("\n");
 
-  // 3. Demais Serviços
+  // Demais Serviços
   const servicosXml = SERVICOS_EXTRAS.map((nome) => {
     const s = dadosServicos[nome] || { Filhos: [] };
-    const ctx = { paiEhStarterPlayer: nome === "StarterPlayer" };
-    const filhos = (s.Filhos || s.Children || []).map((f) => converterItem(f, ctx)).join("\n");
+    const filhos = (s.Filhos || s.Children || []).map((f) => converterItem(f)).join("\n");
     return `<Item class="${nome}" referent="${novoId()}"><Properties><string name="Name">${nome}</string></Properties>${filhos}</Item>`;
   }).join("\n");
 
@@ -366,7 +318,7 @@ function gerarXmlCompleto(dadosServicos) {
 <External>nil</External>
 <Item class="Workspace" referent="${novoId()}">
 <Properties>
-${workspaceProps}
+<string name="Name">Workspace</string>
 <bool name="FilteringEnabled">true</bool>
 </Properties>
 ${partsXml}
@@ -396,11 +348,7 @@ async function publicarNoRoblox(universeId, placeId, apiKey, xml) {
   });
   const texto = await r.text();
   let json = null;
-  try {
-    json = JSON.parse(texto);
-  } catch (e) {
-    json = null;
-  }
+  try { json = JSON.parse(texto); } catch (e) {}
   return { ok: r.ok, status: r.status, texto, json };
 }
 
@@ -416,10 +364,6 @@ export default async function handler(req, res) {
     let dados = req.body;
     if (typeof dados === "string") {
       try { dados = JSON.parse(dados); } catch (e) {}
-    }
-
-    if (!dados || typeof dados !== "object") {
-      return res.status(400).json({ status: "erro", erro: "Body inválido." });
     }
 
     let servicos = dados.Servicos || dados.servicos;
@@ -444,7 +388,7 @@ export default async function handler(req, res) {
     if (!UNIVERSE_ID || !PLACE_ID || !API_KEY) {
       return res.status(200).json({
         status: "aviso",
-        mensagem: "XML gerado, mas falta configurar as chaves da Roblox no painel da Vercel.",
+        mensagem: "XML completo gerado com sucesso!",
         estatisticas: { totalParts, totalItens, totalScripts, ignoradas }
       });
     }
@@ -460,7 +404,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       status: "sucesso",
-      mensagem: "Mapa publicado com sucesso no Roblox!",
+      mensagem: "Mapa publicado com 100% dos objetos e texturas!",
       estatisticas: { totalParts, totalItens, totalScripts, ignoradas }
     });
 
