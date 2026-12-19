@@ -87,6 +87,10 @@ let contadorRef = 1;
 
 function serializarItemParaXml(inst) {
   if (!inst || !inst.ClassName) return "";
+  
+  // Ignora Camera e Terrain se vierem duplicados (já criamos os oficiais)
+  if (inst.ClassName === "Camera" || inst.ClassName === "Terrain") return "";
+
   const ref = `RBX_${contadorRef++}`;
   const classe = esc(inst.ClassName);
   const props = inst.Propriedades || {};
@@ -102,32 +106,31 @@ function serializarItemParaXml(inst) {
     "MeshPart",
   ].includes(inst.ClassName);
 
-  // 1. TAMANHO REAL (OBRIGATORIAMENTE MINÚSCULO name="size" NO ROBLOX)
-  const sizeVal = props.size || props.Size;
-  if (sizeVal && typeof sizeVal === "object") {
-    const x = Number(sizeVal.X) || 4;
-    const y = Number(sizeVal.Y) || 1;
-    const z = Number(sizeVal.Z) || 2;
-    xml += `<Vector3 name="size"><X>${x}</X><Y>${y}</Y><Z>${z}</Z></Vector3>`;
-  } else if (inst.Name === "Baseplate") {
-    xml += `<Vector3 name="size"><X>2048</X><Y>16</Y><Z>2048</Z></Vector3>`;
-  }
-
-  // 2. CFRAME
-  const cfVal = props.CFrame || props.cframe;
-  if (cfVal && typeof cfVal === "object") {
-    xml += `<CoordinateFrame name="CFrame">
-      <X>${cfVal.X || 0}</X><Y>${cfVal.Y || 0}</Y><Z>${cfVal.Z || 0}</Z>
-      <R00>${cfVal.R00 !== undefined ? cfVal.R00 : 1}</R00><R01>${cfVal.R01 || 0}</R01><R02>${cfVal.R02 || 0}</R02>
-      <R10>${cfVal.R10 || 0}</R10><R11>${cfVal.R11 !== undefined ? cfVal.R11 : 1}</R11><R12>${cfVal.R12 || 0}</R12>
-      <R20>${cfVal.R20 || 0}</R20><R21>${cfVal.R21 || 0}</R21><R22>${cfVal.R22 !== undefined ? cfVal.R22 : 1}</R22>
-    </CoordinateFrame>`;
-  } else if (inst.Name === "Baseplate") {
-    xml += `<CoordinateFrame name="CFrame"><X>0</X><Y>-8</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>`;
-  }
-
-  // 3. SUPERFÍCIES LISAS (REMOVE OS STUDS AUTOMATICAMENTE)
+  // 1. TAMANHO REAL (no XML do Roblox é 'size' minúsculo para BaseParts)
   if (isBasePart) {
+    const sizeVal = props.size || props.Size;
+    if (sizeVal && typeof sizeVal === "object" && typeof sizeVal.X === "number") {
+      xml += `<Vector3 name="size"><X>${sizeVal.X}</X><Y>${sizeVal.Y}</Y><Z>${sizeVal.Z}</Z></Vector3>`;
+    } else if (inst.Name === "Baseplate") {
+      xml += `<Vector3 name="size"><X>2048</X><Y>16</Y><Z>2048</Z></Vector3>`;
+    } else {
+      xml += `<Vector3 name="size"><X>4</X><Y>1</Y><Z>2</Z></Vector3>`;
+    }
+
+    // 2. CFRAME
+    const cfVal = props.CFrame || props.cframe;
+    if (cfVal && typeof cfVal === "object" && typeof cfVal.X === "number") {
+      xml += `<CoordinateFrame name="CFrame">
+        <X>${cfVal.X || 0}</X><Y>${cfVal.Y || 0}</Y><Z>${cfVal.Z || 0}</Z>
+        <R00>${cfVal.R00 !== undefined ? cfVal.R00 : 1}</R00><R01>${cfVal.R01 || 0}</R01><R02>${cfVal.R02 || 0}</R02>
+        <R10>${cfVal.R10 || 0}</R10><R11>${cfVal.R11 !== undefined ? cfVal.R11 : 1}</R11><R12>${cfVal.R12 || 0}</R12>
+        <R20>${cfVal.R20 || 0}</R20><R21>${cfVal.R21 || 0}</R21><R22>${cfVal.R22 !== undefined ? cfVal.R22 : 1}</R22>
+      </CoordinateFrame>`;
+    } else if (inst.Name === "Baseplate") {
+      xml += `<CoordinateFrame name="CFrame"><X>0</X><Y>-8</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>`;
+    }
+
+    // 3. SUPERFÍCIES LISAS (Remove studs de peças e do chão)
     let topS = 0; // Smooth
     let btmS = 0; // Smooth
     if (props.TopSurface && SURFACE_MAP[props.TopSurface] !== undefined)
@@ -141,23 +144,23 @@ function serializarItemParaXml(inst) {
     xml += `<token name="RightSurface">0</token>`;
     xml += `<token name="FrontSurface">0</token>`;
     xml += `<token name="BackSurface">0</token>`;
-  }
 
-  // 4. FORMA (shape minúsculo)
-  if (inst.ClassName === "Part") {
-    let shapeNum = 1; // Block
-    if (props.Shape && SHAPE_MAP[props.Shape] !== undefined)
-      shapeNum = SHAPE_MAP[props.Shape];
-    xml += `<token name="shape">${shapeNum}</token>`;
-  }
+    // 4. FORMA (shape minúsculo)
+    if (inst.ClassName === "Part") {
+      let shapeNum = 1; // Block
+      if (props.Shape && SHAPE_MAP[props.Shape] !== undefined)
+        shapeNum = SHAPE_MAP[props.Shape];
+      xml += `<token name="shape">${shapeNum}</token>`;
+    }
 
-  // 5. MATERIAL
-  if (props.Material !== undefined) {
-    const matNum =
-      typeof props.Material === "number"
-        ? props.Material
-        : MATERIAL_MAP[props.Material] || 256;
-    xml += `<token name="Material">${matNum}</token>`;
+    // 5. MATERIAL
+    if (props.Material !== undefined) {
+      const matNum =
+        typeof props.Material === "number"
+          ? props.Material
+          : MATERIAL_MAP[props.Material] || 256;
+      xml += `<token name="Material">${matNum}</token>`;
+    }
   }
 
   // 6. FACE (Texture / Decal)
@@ -167,7 +170,11 @@ function serializarItemParaXml(inst) {
     xml += `<token name="Face">${faceNum}</token>`;
   }
 
-  // 7. DEMAIS PROPRIEDADES (Cores, Scripts, Texturas, Booleans)
+  // Garante que o Nome seja sempre salvo
+  const nomeFinal = props.Name || inst.Name || inst.ClassName;
+  xml += `<string name="Name">${esc(nomeFinal)}</string>`;
+
+  // 7. DEMAIS PROPRIEDADES (Valores seguros, sem [object Object])
   for (const [k, v] of Object.entries(props)) {
     if (
       [
@@ -185,18 +192,22 @@ function serializarItemParaXml(inst) {
         "BackSurface",
         "Material",
         "Face",
+        "Name",
       ].includes(k)
     )
       continue;
 
     const nomeProp = esc(k);
-
     if (v === null || v === undefined) continue;
 
     if (typeof v === "boolean") {
       xml += `<bool name="${nomeProp}">${v ? "true" : "false"}</bool>`;
     } else if (typeof v === "number") {
-      xml += `<float name="${nomeProp}">${v}</float>`;
+      if (k === "BrickColor") {
+        xml += `<int name="BrickColor">${Math.floor(v)}</int>`;
+      } else {
+        xml += `<float name="${nomeProp}">${v}</float>`;
+      }
     } else if (typeof v === "string") {
       if (k === "Source" || k === "Script") {
         xml += `<ProtectedString name="Source"><![CDATA[${cdata(v)}]]></ProtectedString>`;
@@ -204,6 +215,7 @@ function serializarItemParaXml(inst) {
         [
           "Texture",
           "MeshId",
+          "TextureId",
           "TextureID",
           "ColorMap",
           "NormalMap",
@@ -220,51 +232,33 @@ function serializarItemParaXml(inst) {
       }
     } else if (
       typeof v === "object" &&
-      v.R !== undefined &&
-      v.G !== undefined &&
-      v.B !== undefined
+      typeof v.R === "number" &&
+      typeof v.G === "number" &&
+      typeof v.B === "number"
     ) {
       xml += `<Color3 name="${nomeProp}"><R>${v.R}</R><G>${v.G}</G><B>${v.B}</B></Color3>`;
     } else if (
       typeof v === "object" &&
-      v.X !== undefined &&
-      v.Y !== undefined &&
-      v.Z !== undefined
+      typeof v.X === "number" &&
+      typeof v.Y === "number" &&
+      typeof v.Z === "number"
     ) {
       xml += `<Vector3 name="${nomeProp}"><X>${v.X}</X><Y>${v.Y}</Y><Z>${v.Z}</Z></Vector3>`;
     }
   }
 
-  // Baseplate padrão se não tiver nome nem ancoragem definidos
   if (inst.Name === "Baseplate") {
-    if (props.Anchored === undefined)
-      xml += `<bool name="Anchored">true</bool>`;
-    if (props.CanCollide === undefined)
-      xml += `<bool name="CanCollide">true</bool>`;
+    if (props.Anchored === undefined) xml += `<bool name="Anchored">true</bool>`;
+    if (props.CanCollide === undefined) xml += `<bool name="CanCollide">true</bool>`;
   }
 
   xml += `</Properties>`;
 
-  // Se for a Baseplate e não tiver a textura de grid, adiciona a textura lisa padrão do Roblox Studio
-  let temTextureFilho = false;
+  // Filhos recursivos
   if (Array.isArray(inst.Filhos)) {
     for (const f of inst.Filhos) {
-      if (f.ClassName === "Texture") temTextureFilho = true;
       xml += serializarItemParaXml(f);
     }
-  }
-
-  if (inst.Name === "Baseplate" && !temTextureFilho) {
-    const refTex = `RBX_${contadorRef++}`;
-    xml += `<Item class="Texture" referent="${refTex}"><Properties>
-      <string name="Name">Texture</string>
-      <token name="Face">1</token>
-      <float name="StudsPerTileU">16</float>
-      <float name="StudsPerTileV">16</float>
-      <Content name="Texture"><url>rbxassetid://6372755229</url></Content>
-      <float name="Transparency">0.8</float>
-      <Color3 name="Color3"><R>0</R><G>0</G><B>0</B></Color3>
-    </Properties></Item>`;
   }
 
   xml += `</Item>`;
@@ -273,42 +267,63 @@ function serializarItemParaXml(inst) {
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
-    return res
-      .status(405)
-      .json({ sucesso: false, erro: "Método não permitido" });
+    return res.status(405).json({ sucesso: false, erro: "Método não permitido" });
   }
 
   try {
     const corpo = req.body || {};
-    let dadosMapa = corpo.dadosMapa;
 
-    if (typeof dadosMapa === "string") {
+    // Suporta chaves maiúsculas ou minúsculas vindas do servidor do Roblox
+    let dadosBrutos =
+      corpo.dadosMapa ||
+      corpo.DadosMapa ||
+      corpo.mapa ||
+      corpo.Mapa ||
+      corpo.conteudo ||
+      corpo.Conteudo ||
+      corpo.json ||
+      corpo.dados;
+
+    let dadosMapa = dadosBrutos;
+    if (typeof dadosBrutos === "string") {
       try {
-        dadosMapa = JSON.parse(dadosMapa);
+        dadosMapa = JSON.parse(dadosBrutos);
       } catch (e) {
-        return res
-          .status(400)
-          .json({ sucesso: false, erro: "JSON do mapa inválido: " + e.message });
+        return res.status(400).json({ sucesso: false, erro: "JSON do mapa inválido: " + e.message });
       }
     }
 
-    const universeId =
+    const universeId = String(
       corpo.universeId ||
+      corpo.UniverseId ||
       corpo.idUniversal ||
-      process.env.ROBLOX_UNIVERSE_ID;
-    const placeId =
+      corpo.IdUniversal ||
+      process.env.ROBLOX_UNIVERSE_ID ||
+      ""
+    ).trim();
+
+    const placeId = String(
       corpo.placeId ||
+      corpo.PlaceId ||
       corpo.idLocal ||
-      process.env.ROBLOX_PLACE_ID;
-    const apiKey =
+      corpo.IdLocal ||
+      process.env.ROBLOX_PLACE_ID ||
+      ""
+    ).trim();
+
+    const apiKey = String(
       corpo.apiKey ||
       corpo.ApiKey ||
-      process.env.ROBLOX_OPEN_CLOUD_KEY;
+      corpo.apikey ||
+      process.env.ROBLOX_OPEN_CLOUD_KEY ||
+      ""
+    ).trim();
 
     if (!universeId || !placeId || !apiKey) {
-      return res
-        .status(400)
-        .json({ sucesso: false, erro: "PlaceId, UniverseId ou ApiKey ausentes." });
+      return res.status(400).json({
+        sucesso: false,
+        erro: `Dados incompletos: PlaceId=${placeId}, UniverseId=${universeId}, ApiKeyPresente=${apiKey.length > 0}`,
+      });
     }
 
     const servicos = (dadosMapa && dadosMapa.Servicos) || {};
@@ -317,7 +332,7 @@ export default async function handler(req, res) {
 
     contadorRef = 1;
 
-    // Gerar XML completo do Roblox
+    // XML COMPLETO VÁLIDO PELO SCHEMA DO ROBLOX COM CAMERA E TERRAIN OBRIGATÓRIOS
     let xmlCompleto = `<?xml version="1.0" encoding="utf-8"?>
 <roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
   <External>null</External>
@@ -325,7 +340,19 @@ export default async function handler(req, res) {
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="FilteringEnabled">true</bool>
-    </Properties>`;
+    </Properties>
+    <Item class="Camera" referent="RBX_CAMERA">
+      <Properties>
+        <string name="Name">Camera</string>
+      </Properties>
+    </Item>
+    <Item class="Terrain" referent="RBX_TERRAIN">
+      <Properties>
+        <string name="Name">Terrain</string>
+        <BinaryString name="ClusterGridV3"></BinaryString>
+        <BinaryString name="SmoothGrid"><![CDATA[AQU=]]></BinaryString>
+      </Properties>
+    </Item>`;
 
     let temBaseplate = false;
     for (const f of workspaceDados.Filhos || []) {
@@ -333,7 +360,6 @@ export default async function handler(req, res) {
       xmlCompleto += serializarItemParaXml(f);
     }
 
-    // Se o mapa não tiver Baseplate, gera uma plana e lisa automaticamente
     if (!temBaseplate) {
       xmlCompleto += serializarItemParaXml({
         ClassName: "Part",
@@ -362,17 +388,29 @@ export default async function handler(req, res) {
       xmlCompleto += serializarItemParaXml(f);
     }
 
-    xmlCompleto += `</Item></roblox>`;
+    xmlCompleto += `</Item>
+  <Item class="ReplicatedStorage" referent="RBX_REPLICATED_STORAGE">
+    <Properties><string name="Name">ReplicatedStorage</string></Properties>
+  </Item>
+  <Item class="ServerScriptService" referent="RBX_SERVER_SCRIPT_SERVICE">
+    <Properties><string name="Name">ServerScriptService</string></Properties>
+  </Item>
+  <Item class="StarterGui" referent="RBX_STARTER_GUI">
+    <Properties><string name="Name">StarterGui</string></Properties>
+  </Item>
+</roblox>`;
 
-    // Publicar no Roblox Open Cloud
+    // ENVIO PARA O ROBLOX OPEN CLOUD COM APPLICATION/OCTET-STREAM OBRIGATÓRIO
     const urlUpload = `https://apis.roblox.com/universes/v1/${universeId}/places/${placeId}/versions?versionType=Published`;
+    const bufferArquivo = Buffer.from(xmlCompleto, "utf-8");
+
     const resp = await fetch(urlUpload, {
       method: "POST",
       headers: {
-        "x-api-key": apiKey.trim(),
-        "Content-Type": "application/xml",
+        "x-api-key": apiKey,
+        "Content-Type": "application/octet-stream",
       },
-      body: xmlCompleto,
+      body: bufferArquivo,
     });
 
     const textoResposta = await resp.text();
