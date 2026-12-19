@@ -50,12 +50,12 @@ const MAPA_SHAPES = {
   CornerWedge: 4
 };
 
-const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize", "LightEmission", "StarCount", "BrickColor", "LayoutOrder"]);
+const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize", "LightEmission", "StarCount", "BrickColor", "LayoutOrder", "TeamColor"]);
 const DOUBLES = new Set(["TimePosition", "PlaybackRange"]);
 const TOKENS = new Set([
   "Material", "Shape", "shape", "formFactorRaw", "FormFactor",
   "BackSurface", "BottomSurface", "FrontSurface", "LeftSurface", "RightSurface", "TopSurface",
-  "Font", "TextXAlignment", "TextYAlignment", "ScaleType", "CameraType"
+  "Font", "TextXAlignment", "TextYAlignment", "ScaleType", "CameraType", "Technology"
 ]);
 const CONTENT = new Set([
   "MeshId", "TextureID", "SoundId", "Image", "Texture", "CursorIcon",
@@ -63,16 +63,27 @@ const CONTENT = new Set([
   "SunTextureId", "MoonTextureId", "LinkedSource"
 ]);
 
+// Filtro seguro: NUNCA bloqueia Baseplate nem Spawn
 const ehDoStudio = (obj) => {
   const nome = String(obj.Nome || obj.Name || obj.name || "");
+  const classe = String(obj.Classe || obj.ClassName || obj.classe || "");
+  const nomeMinusculo = nome.toLowerCase();
+
+  // Se for Baseplate ou Spawn, NUNCA ignorar!
+  if (
+    classe === "SpawnLocation" ||
+    nomeMinusculo.includes("spawn") ||
+    nomeMinusculo.includes("baseplate")
+  ) {
+    return false;
+  }
+
   const props = obj.Propriedades || obj.Properties || obj.properties || {};
   return (
-    !!props["@StudioFusionSistema"] ||
     !!props["@StudioFusionIgnore"] ||
-    nome.startsWith("StudioFusion") ||
-    nome.startsWith("Sandbox_") ||
     nome === "FlyFocus" ||
-    nome === "FlyCameraFocus"
+    nome === "FlyCameraFocus" ||
+    nome === "StudioFusionCoreGUI"
   );
 };
 
@@ -195,6 +206,12 @@ function gerarXmlCompleto(dadosServicos) {
       const rawAnchored = props.Anchored !== undefined ? props.Anchored : (props.SF_Anchored !== undefined ? props.SF_Anchored : obj.Anchored);
       const isAnchored = typeof rawAnchored === "object" ? rawAnchored.Valor === true : (rawAnchored !== false);
       p += `<bool name="Anchored">${isAnchored}</bool>`;
+
+      if (classe === "SpawnLocation") {
+        p += `<bool name="Neutral">${props.Neutral !== false}</bool>`;
+        p += `<float name="Duration">${n(props.Duration ?? 10)}</float>`;
+        p += `<bool name="Enabled">${props.Enabled !== false}</bool>`;
+      }
     }
 
     // ValueObjects
@@ -232,129 +249,45 @@ function gerarXmlCompleto(dadosServicos) {
       if (ehBasePart && [
         "CFrame", "Color", "Color3", "Size", "size", "Position", "position",
         "Anchored", "Color3uint8", "TopSurface", "BottomSurface", "FrontSurface",
-        "BackSurface", "LeftSurface", "RightSurface"
+        "BackSurface", "LeftSurface", "RightSurface", "Neutral", "Duration", "Enabled"
       ].includes(nome)) continue;
 
       if (classe.endsWith("Value") && (nome === "Value" || nome === "Valor")) continue;
 
-      let tipoDeclarado = v?.Tipo || v?.tipo;
       let valor = (v && typeof v === "object" && (v.Valor !== undefined || v.valor !== undefined))
         ? (v.Valor ?? v.valor)
         : v;
 
-      if (tipoDeclarado) {
-        switch (tipoDeclarado) {
-          case "Valor": {
-            if (typeof valor === "boolean") {
-              p += `<bool name="${nome}">${valor === true}</bool>`;
-            } else if (typeof valor === "string") {
-              if (v.Conteudo === true || CONTENT.has(nome)) {
-                if (valor) p += `<Content name="${nome}"><url>${esc(valor)}</url></Content>`;
-              } else {
-                p += `<string name="${nome}">${esc(valor)}</string>`;
-              }
-            } else if (typeof valor === "number") {
-              if (TOKENS.has(nome) || nome === "Shape") {
-                p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
-              } else if (v.TipoNum === "int64") {
-                p += `<int64 name="${nome}">${Math.round(n(valor))}</int64>`;
-              } else if (v.TipoNum === "double" || DOUBLES.has(nome)) {
-                p += `<double name="${nome}">${n(valor)}</double>`;
-              } else if (v.TipoNum === "int" || INTS.has(nome)) {
-                p += `<int name="${nome}">${Math.round(n(valor))}</int>`;
-              } else {
-                p += `<float name="${nome}">${n(valor)}</float>`;
-              }
-            }
-            break;
-          }
-          case "Enum":
-            p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
-            break;
-          case "Color3": {
-            const col = extrairColor3(v) || extrairColor3(valor) || [1, 1, 1];
-            p += `<Color3 name="${nome}"><R>${col[0]}</R><G>${col[1]}</G><B>${col[2]}</B></Color3>`;
-            break;
-          }
-          case "Vector3": {
-            const vec = extrairVector3(v) || extrairVector3(valor) || [0, 0, 0];
-            p += `<Vector3 name="${nome}"><X>${vec[0]}</X><Y>${vec[1]}</Y><Z>${vec[2]}</Z></Vector3>`;
-            break;
-          }
-          case "Vector2": {
-            const vx = n(v.X ?? valor?.[0]);
-            const vy = n(v.Y ?? valor?.[1]);
-            p += `<Vector2 name="${nome}"><X>${vx}</X><Y>${vy}</Y></Vector2>`;
-            break;
-          }
-          case "UDim2": {
-            const xs = n(v.XScale ?? valor?.XScale ?? valor?.XS);
-            const xo = n(v.XOffset ?? valor?.XOffset ?? valor?.XO);
-            const ys = n(v.YScale ?? valor?.YScale ?? valor?.YS);
-            const yo = n(v.YOffset ?? valor?.YOffset ?? valor?.YO);
-            p += `<UDim2 name="${nome}"><XS>${xs}</XS><XO>${xo}</XO><YS>${ys}</YS><YO>${yo}</YO></UDim2>`;
-            break;
-          }
-          case "UDim": {
-            const s = n(v.Scale ?? valor?.Scale ?? valor?.S);
-            const o = n(v.Offset ?? valor?.Offset ?? valor?.O);
-            p += `<UDim name="${nome}"><S>${s}</S><O>${o}</O></UDim>`;
-            break;
-          }
-          case "BrickColor":
-            p += `<int name="${nome}">${Math.round(n(valor))}</int>`;
-            break;
-          case "NumberRange":
-            p += `<NumberRange name="${nome}">${n(v.Min)} ${n(v.Max)} </NumberRange>`;
-            break;
-          case "NumberSequence":
-            if (Array.isArray(v.Pontos)) {
-              p += `<NumberSequence name="${nome}">${v.Pontos.map((k) => `${n(k[0])} ${n(k[1])} ${n(k[2])} `).join("")}</NumberSequence>`;
-            }
-            break;
-          case "ColorSequence":
-            if (Array.isArray(v.Pontos)) {
-              p += `<ColorSequence name="${nome}">${v.Pontos.map((k) => `${n(k[0])} ${n(k[1])} ${n(k[2])} ${n(k[3])} 0 `).join("")}</ColorSequence>`;
-            }
-            break;
-          case "Rect":
-            p += `<Rect2D name="${nome}"><min><X>${n(v.MinX)}</X><Y>${n(v.MinY)}</Y></min><max><X>${n(v.MaxX)}</X><Y>${n(v.MaxY)}</Y></max></Rect2D>`;
-            break;
-          case "CFrame": {
-            const cf = extrairCFrame(v) || extrairCFrame(valor);
-            if (cf) p += cframeXml(nome, cf);
-            break;
-          }
+      if (typeof valor === "boolean") {
+        p += `<bool name="${nome}">${valor === true}</bool>`;
+      } else if (typeof valor === "string") {
+        if (CONTENT.has(nome)) {
+          p += `<Content name="${nome}"><url>${esc(valor)}</url></Content>`;
+        } else if (TOKENS.has(nome) || nome === "Shape") {
+          p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
+        } else {
+          p += `<string name="${nome}">${esc(valor)}</string>`;
         }
-      } else {
-        if (typeof valor === "boolean") {
-          p += `<bool name="${nome}">${valor === true}</bool>`;
-        } else if (typeof valor === "string") {
-          if (CONTENT.has(nome)) {
-            p += `<Content name="${nome}"><url>${esc(valor)}</url></Content>`;
-          } else if (TOKENS.has(nome) || nome === "Shape") {
-            p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
-          } else {
-            p += `<string name="${nome}">${esc(valor)}</string>`;
-          }
-        } else if (typeof valor === "number") {
-          if (TOKENS.has(nome) || nome === "Shape") {
-            p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
-          } else if (INTS.has(nome)) {
-            p += `<int name="${nome}">${Math.round(n(valor))}</int>`;
-          } else if (DOUBLES.has(nome)) {
-            p += `<double name="${nome}">${n(valor)}</double>`;
-          } else {
-            p += `<float name="${nome}">${n(valor)}</float>`;
-          }
-        } else if (Array.isArray(valor)) {
-          if (valor.length === 2) {
-            p += `<Vector2 name="${nome}"><X>${n(valor[0])}</X><Y>${n(valor[1])}</Y></Vector2>`;
-          } else if (valor.length === 3) {
-            p += `<Vector3 name="${nome}"><X>${n(valor[0])}</X><Y>${n(valor[1])}</Y><Z>${n(valor[2])}</Z></Vector3>`;
-          } else if (valor.length === 12) {
-            p += cframeXml(nome, valor);
-          }
+      } else if (typeof valor === "number") {
+        if (TOKENS.has(nome) || nome === "Shape") {
+          p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
+        } else if (INTS.has(nome)) {
+          p += `<int name="${nome}">${Math.round(n(valor))}</int>`;
+        } else if (DOUBLES.has(nome)) {
+          p += `<double name="${nome}">${n(valor)}</double>`;
+        } else {
+          p += `<float name="${nome}">${n(valor)}</float>`;
+        }
+      } else if (typeof valor === "object") {
+        const c3 = extrairColor3(valor);
+        const v3 = extrairVector3(valor);
+        const cf = extrairCFrame(valor);
+        if (c3) {
+          p += `<Color3 name="${nome}"><R>${c3[0]}</R><G>${c3[1]}</G><B>${c3[2]}</B></Color3>`;
+        } else if (v3) {
+          p += `<Vector3 name="${nome}"><X>${v3[0]}</X><Y>${v3[1]}</Y><Z>${v3[2]}</Z></Vector3>`;
+        } else if (cf) {
+          p += cframeXml(nome, cf);
         }
       }
     }
@@ -402,26 +335,16 @@ function gerarXmlCompleto(dadosServicos) {
     return `<Item class="${esc(classe)}" referent="${novoId()}"><Properties>${processarPropriedades(obj, classe)}</Properties>${filhosXml}</Item>`;
   };
 
-  // Workspace
+  // 1. Workspace
   const workspaceObj = dadosServicos.Workspace || dadosServicos.workspace || { Filhos: [] };
-  let baseplateJaAdicionada = false;
-  const filhosLimpos = (workspaceObj.Filhos || workspaceObj.Children || []).filter((item) => {
-    const n = item.Nome || item.Name || item.name;
-    if (n === "Baseplate") {
-      if (baseplateJaAdicionada) return false;
-      baseplateJaAdicionada = true;
-    }
-    return true;
-  });
-
   const propsWorkspace = {};
   for (const [nome, v] of Object.entries(workspaceObj.Propriedades || workspaceObj.Properties || {})) {
     if (nome !== "Name" && nome !== "FilteringEnabled") propsWorkspace[nome] = v;
   }
   const workspaceProps = processarPropriedades({ Nome: "Workspace", Propriedades: propsWorkspace }, "Workspace");
-  const partsXml = filhosLimpos.map((f) => converterItem(f)).join("\n");
+  const partsXml = (workspaceObj.Filhos || workspaceObj.Children || []).map((f) => converterItem(f)).join("\n");
 
-  // Lighting
+  // 2. Lighting (Propriedades + Itens internos como Sky, Atmosphere, Bloom)
   const lightingObj = dadosServicos.Lighting || dadosServicos.lighting || { Filhos: [] };
   const propsLighting = {};
   for (const [nome, v] of Object.entries(lightingObj.Propriedades || lightingObj.Properties || {})) {
@@ -430,7 +353,7 @@ function gerarXmlCompleto(dadosServicos) {
   const lightingProps = processarPropriedades({ Nome: "Lighting", Propriedades: propsLighting }, "Lighting");
   const lightingXml = (lightingObj.Filhos || lightingObj.Children || []).map((f) => converterItem(f)).join("\n");
 
-  // Demais Serviços
+  // 3. Demais Serviços
   const servicosXml = SERVICOS_EXTRAS.map((nome) => {
     const s = dadosServicos[nome] || { Filhos: [] };
     const ctx = { paiEhStarterPlayer: nome === "StarterPlayer" };
@@ -481,64 +404,39 @@ async function publicarNoRoblox(universeId, placeId, apiKey, xml) {
   return { ok: r.ok, status: r.status, texto, json };
 }
 
-export { gerarXmlCompleto };
-
 export default async function handler(req, res) {
-  // Configuração CORS para o Roblox
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
 
-  if (req.method === "OPTIONS") {
-    return res.status(200).end();
-  }
-
-  if (req.method !== "POST") {
-    return res.status(200).json({ status: "online", modo: "Editor Completo de Peças" });
-  }
+  if (req.method === "OPTIONS") return res.status(200).end();
+  if (req.method !== "POST") return res.status(200).json({ status: "online" });
 
   try {
     let dados = req.body;
     if (typeof dados === "string") {
-      try {
-        dados = JSON.parse(dados);
-      } catch (e) {
-        return res.status(400).json({ status: "erro", erro: "Body não é um JSON válido." });
-      }
+      try { dados = JSON.parse(dados); } catch (e) {}
     }
 
     if (!dados || typeof dados !== "object") {
-      return res.status(400).json({ status: "erro", erro: "Body vazio ou inválido." });
+      return res.status(400).json({ status: "erro", erro: "Body inválido." });
     }
 
-    // Suporte flexível tanto para 'Servicos' quanto para 'dadosMapa'
     let servicos = dados.Servicos || dados.servicos;
-
     if (!servicos) {
       let lista = dados.dadosMapa || dados.Workspace || dados;
       if (typeof lista === "string") {
         try { lista = JSON.parse(lista); } catch (e) {}
       }
-
       if (Array.isArray(lista)) {
-        servicos = { Workspace: { Filhos: lista } };
+        servicos = { Workspace: { Filhos: lista }, Lighting: { Filhos: [] } };
       } else if (lista && typeof lista === "object") {
-        if (lista.Filhos || lista.Children) {
-          servicos = { Workspace: lista };
-        } else if (lista.Workspace || lista.workspace) {
-          servicos = lista;
-        } else {
-          servicos = { Workspace: { Filhos: [lista] } };
-        }
-      } else {
-        return res.status(400).json({ status: "erro", erro: "Formato de dados não reconhecido." });
+        servicos = lista.Workspace ? lista : { Workspace: lista, Lighting: { Filhos: [] } };
       }
     }
 
-    // Gera o XML
     const { xml, totalParts, totalItens, totalScripts, ignoradas } = gerarXmlCompleto(servicos);
 
-    // Chaves da Roblox Open Cloud
     const UNIVERSE_ID = process.env.ROBLOX_UNIVERSE_ID || dados.universeId;
     const PLACE_ID = process.env.ROBLOX_PLACE_ID || dados.placeId;
     const API_KEY = process.env.ROBLOX_OPEN_CLOUD_KEY || process.env.ROBLOX_API_KEY || dados.apiKey;
@@ -546,35 +444,28 @@ export default async function handler(req, res) {
     if (!UNIVERSE_ID || !PLACE_ID || !API_KEY) {
       return res.status(200).json({
         status: "aviso",
-        mensagem: "XML gerado com sucesso, mas variáveis de ambiente (ROBLOX_UNIVERSE_ID, ROBLOX_PLACE_ID, ROBLOX_OPEN_CLOUD_KEY) não estão configuradas na Vercel.",
-        estatisticas: { totalParts, totalItens, totalScripts, ignoradas },
-        tamanhoXml: xml.length
+        mensagem: "XML gerado, mas falta configurar as chaves da Roblox no painel da Vercel.",
+        estatisticas: { totalParts, totalItens, totalScripts, ignoradas }
       });
     }
 
-    // Envia para o Roblox
     const resultadoRoblox = await publicarNoRoblox(UNIVERSE_ID, PLACE_ID, API_KEY, xml);
 
     if (!resultadoRoblox.ok) {
       return res.status(resultadoRoblox.status).json({
         status: "erro_roblox",
-        erro: "Erro ao publicar no Roblox Open Cloud",
         detalhes: resultadoRoblox.json || resultadoRoblox.texto
       });
     }
 
     return res.status(200).json({
       status: "sucesso",
-      mensagem: "Publicado com sucesso no Roblox!",
-      versaoPublicada: resultadoRoblox.json?.versionNumber || resultadoRoblox.texto,
+      mensagem: "Mapa publicado com sucesso no Roblox!",
       estatisticas: { totalParts, totalItens, totalScripts, ignoradas }
     });
 
   } catch (erro) {
     console.error("[Erro Vercel]:", erro);
-    return res.status(500).json({
-      status: "erro",
-      erro: erro.message || "Erro interno do servidor."
-    });
+    return res.status(500).json({ status: "erro", erro: erro.message });
   }
 }
