@@ -1,415 +1,395 @@
-// api/publicar.js
-
+// api/publicar.js (Vercel Serverless Function)
 export const config = {
   maxDuration: 60,
   api: {
     bodyParser: {
-      sizeLimit: "10mb",
+      sizeLimit: "15mb",
     },
   },
 };
 
-const CLASSES_BASEPARTS = new Set([
-  "Part", "WedgePart", "CornerWedgePart", "TrussPart",
-  "SpawnLocation", "MeshPart", "Seat", "VehicleSeat"
-]);
-
-const CLASSES_SCRIPT = new Set(["Script", "LocalScript", "ModuleScript"]);
-
-const CLASSES_BLOQUEADAS = new Set([
-  "Terrain", "Camera", "Player", "Players",
-  "UnionOperation", "PartOperation", "NegateOperation", "IntersectOperation",
-  "SelectionBox", "SelectionSphere", "Handles", "ArcHandles",
-]);
-
-const SERVICOS_EXTRAS = [
-  "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService",
-  "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "Teams",
-];
-
-const MAPA_MATERIAIS = {
-  Plastic: 256, SmoothPlastic: 272, Neon: 288, Wood: 512, WoodPlanks: 528,
-  Marble: 784, Slate: 800, Concrete: 816, Granite: 832, Brick: 848,
-  Pebble: 864, Cobblestone: 880, Rock: 896, Sand: 1296, Fabric: 1312,
-  Glass: 1568, ForceField: 1584, Metal: 1040, DiamondPlate: 1056, Foil: 1072,
-  Ice: 1536, Asphalt: 1328, Mud: 1344, Basalt: 1360, Ground: 1376,
-  CrackedLava: 1392, Glacier: 1408, Snow: 1424, Salt: 1440, Limestone: 1456,
-  Pavement: 1472, LeafyGrass: 1280
+const MATERIAL_MAP = {
+  Plastic: 256,
+  SmoothPlastic: 272,
+  Neon: 1584,
+  Wood: 512,
+  WoodPlanks: 528,
+  Marble: 848,
+  Basalt: 816,
+  Slate: 800,
+  Concrete: 816,
+  CorrodedMetal: 1040,
+  DiamondPlate: 1056,
+  Foil: 1072,
+  Grass: 1280,
+  Ice: 1536,
+  Brick: 1312,
+  Sand: 1296,
+  Fabric: 1328,
+  Granite: 832,
+  Pebble: 864,
+  Cobblestone: 880,
+  Metal: 1088,
+  Glass: 1568,
+  ForceField: 1552,
 };
 
-const MAPA_SHAPES = {
-  Ball: 0, Sphere: 0,
-  Block: 1, Cube: 1,
+const SHAPE_MAP = {
+  Ball: 0,
+  Block: 1,
   Cylinder: 2,
-  Wedge: 3,
-  CornerWedge: 4
 };
 
-const MAPA_NORMAL_ID = {
-  Right: 0, Top: 1, Back: 2, Left: 3, Bottom: 4, Front: 5
+const SURFACE_MAP = {
+  Smooth: 0,
+  Glue: 1,
+  Weld: 2,
+  Studs: 3,
+  Inlet: 4,
+  Universal: 5,
+  Hinge: 6,
+  Motor: 7,
+  SteppingMotor: 8,
 };
 
-const INTS = new Set(["BorderSizePixel", "ZIndex", "TextSize", "LightEmission", "StarCount", "BrickColor", "LayoutOrder", "TeamColor"]);
-const DOUBLES = new Set(["TimePosition", "PlaybackRange"]);
-const TOKENS = new Set([
-  "Material", "Shape", "shape", "formFactorRaw", "FormFactor",
-  "BackSurface", "BottomSurface", "FrontSurface", "LeftSurface", "RightSurface", "TopSurface",
-  "Font", "TextXAlignment", "TextYAlignment", "ScaleType", "CameraType", "Technology", "Face"
-]);
-
-// Lista completa de propriedades que aceitam IDs de textura, imagens, sons e malhas
-const CONTENT = new Set([
-  "MeshId", "TextureID", "TextureId", "SoundId", "Image", "Texture", "CursorIcon",
-  "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp",
-  "SunTextureId", "MoonTextureId", "LinkedSource",
-  "ColorMap", "NormalMap", "RoughnessMap", "MetalnessMap"
-]);
-
-const ehDoStudio = (obj) => {
-  const nome = String(obj.Nome || obj.Name || obj.name || "");
-  const classe = String(obj.Classe || obj.ClassName || obj.classe || "");
-  const nomeMinusculo = nome.toLowerCase();
-
-  if (
-    classe === "SpawnLocation" ||
-    nomeMinusculo.includes("spawn") ||
-    nomeMinusculo.includes("baseplate")
-  ) {
-    return false;
-  }
-
-  const props = obj.Propriedades || obj.Properties || obj.properties || {};
-  return (
-    !!props["@StudioFusionIgnore"] ||
-    nome === "FlyFocus" ||
-    nome === "FlyCameraFocus" ||
-    nome === "StudioFusionCoreGUI"
-  );
+const FACE_MAP = {
+  Right: 0,
+  Top: 1,
+  Left: 2,
+  Back: 3,
+  Bottom: 4,
+  Front: 5,
 };
 
-const CONTROLES = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
-const esc = (s) =>
-  String(s ?? "")
-    .replace(CONTROLES, "")
+function esc(str) {
+  if (str === null || str === undefined) return "";
+  return String(str)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
-
-const cdata = (s) => String(s ?? "").replace(CONTROLES, "").replace(/]]>/g, "]]]]><![CDATA[>");
-const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-const c255 = (v) => Math.round(Math.max(0, Math.min(1, v ?? 0)) * 255);
-const packColor = (r, g, b) => ((255 << 24) | (c255(r) << 16) | (c255(g) << 8) | c255(b)) >>> 0;
-
-function formatarContentXml(nome, valor) {
-  if (!valor || String(valor).trim() === "") {
-    return `<Content name="${nome}"><null></null></Content>`;
-  }
-  let str = String(valor).trim();
-  if (/^\d+$/.test(str)) {
-    str = `rbxassetid://${str}`;
-  }
-  return `<Content name="${nome}"><url>${esc(str)}</url></Content>`;
 }
 
-const cframeXml = (nome, c) =>
-  `<CoordinateFrame name="${nome}"><X>${n(c[0])}</X><Y>${n(c[1])}</Y><Z>${n(c[2])}</Z>` +
-  `<R00>${n(c[3])}</R00><R01>${n(c[4])}</R01><R02>${n(c[5])}</R02>` +
-  `<R10>${n(c[6])}</R10><R11>${n(c[7])}</R11><R12>${n(c[8])}</R12>` +
-  `<R20>${n(c[9])}</R20><R21>${n(c[10])}</R21><R22>${n(c[11])}</R22></CoordinateFrame>`;
+function cdata(str) {
+  if (str === null || str === undefined) return "";
+  return String(str).replace(/]]>/g, "]]]]><![CDATA[>");
+}
 
-function extrairVector3(v) {
-  if (!v) return null;
-  if (Array.isArray(v) && v.length >= 3) return [n(v[0]), n(v[1]), n(v[2])];
-  if (typeof v === "object") {
-    const x = v.X ?? v.x;
-    const y = v.Y ?? v.y;
-    const z = v.Z ?? v.z;
-    if (x !== undefined && y !== undefined && z !== undefined) return [n(x), n(y), n(z)];
+function formatarAsset(id) {
+  if (!id || String(id).trim() === "") return null;
+  let str = String(id).trim();
+  if (/^\d+$/.test(str)) return `rbxassetid://${str}`;
+  return str;
+}
+
+let contadorRef = 1;
+
+function serializarItemParaXml(inst) {
+  if (!inst || !inst.ClassName) return "";
+  const ref = `RBX_${contadorRef++}`;
+  const classe = esc(inst.ClassName);
+  const props = inst.Propriedades || {};
+
+  let xml = `<Item class="${classe}" referent="${ref}"><Properties>`;
+
+  const isBasePart = [
+    "Part",
+    "WedgePart",
+    "CornerWedgePart",
+    "TrussPart",
+    "SpawnLocation",
+    "MeshPart",
+  ].includes(inst.ClassName);
+
+  // 1. TAMANHO REAL (OBRIGATORIAMENTE MINÚSCULO name="size" NO ROBLOX)
+  const sizeVal = props.size || props.Size;
+  if (sizeVal && typeof sizeVal === "object") {
+    const x = Number(sizeVal.X) || 4;
+    const y = Number(sizeVal.Y) || 1;
+    const z = Number(sizeVal.Z) || 2;
+    xml += `<Vector3 name="size"><X>${x}</X><Y>${y}</Y><Z>${z}</Z></Vector3>`;
+  } else if (inst.Name === "Baseplate") {
+    xml += `<Vector3 name="size"><X>2048</X><Y>16</Y><Z>2048</Z></Vector3>`;
   }
-  return null;
-}
 
-function extrairColor3(v) {
-  if (!v) return null;
-  if (Array.isArray(v) && v.length >= 3) return [n(v[0]), n(v[1]), n(v[2])];
-  if (typeof v === "object") {
-    const r = v.R ?? v.r;
-    const g = v.G ?? v.g;
-    const b = v.B ?? v.b;
-    if (r !== undefined && g !== undefined && b !== undefined) return [n(r), n(g), n(b)];
+  // 2. CFRAME
+  const cfVal = props.CFrame || props.cframe;
+  if (cfVal && typeof cfVal === "object") {
+    xml += `<CoordinateFrame name="CFrame">
+      <X>${cfVal.X || 0}</X><Y>${cfVal.Y || 0}</Y><Z>${cfVal.Z || 0}</Z>
+      <R00>${cfVal.R00 !== undefined ? cfVal.R00 : 1}</R00><R01>${cfVal.R01 || 0}</R01><R02>${cfVal.R02 || 0}</R02>
+      <R10>${cfVal.R10 || 0}</R10><R11>${cfVal.R11 !== undefined ? cfVal.R11 : 1}</R11><R12>${cfVal.R12 || 0}</R12>
+      <R20>${cfVal.R20 || 0}</R20><R21>${cfVal.R21 || 0}</R21><R22>${cfVal.R22 !== undefined ? cfVal.R22 : 1}</R22>
+    </CoordinateFrame>`;
+  } else if (inst.Name === "Baseplate") {
+    xml += `<CoordinateFrame name="CFrame"><X>0</X><Y>-8</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>`;
   }
-  return null;
-}
 
-function extrairCFrame(v) {
-  if (!v) return null;
-  if (Array.isArray(v) && v.length === 12) return v.map(n);
-  if (typeof v === "object") {
-    const comps = v.Componentes || v.componentes || v.Components || v.components;
-    if (Array.isArray(comps) && comps.length === 12) return comps.map(n);
-    if (v.R00 !== undefined || v.r00 !== undefined) {
-      return [
-        v.X ?? v.x ?? 0, v.Y ?? v.y ?? 0, v.Z ?? v.z ?? 0,
-        v.R00 ?? v.r00 ?? 1, v.R01 ?? v.r01 ?? 0, v.R02 ?? v.r02 ?? 0,
-        v.R10 ?? v.r10 ?? 0, v.R11 ?? v.r11 ?? 1, v.R12 ?? v.r12 ?? 0,
-        v.R20 ?? v.r20 ?? 0, v.R21 ?? v.r21 ?? 0, v.R22 ?? v.r22 ?? 1
-      ];
-    }
+  // 3. SUPERFÍCIES LISAS (REMOVE OS STUDS AUTOMATICAMENTE)
+  if (isBasePart) {
+    let topS = 0; // Smooth
+    let btmS = 0; // Smooth
+    if (props.TopSurface && SURFACE_MAP[props.TopSurface] !== undefined)
+      topS = SURFACE_MAP[props.TopSurface];
+    if (props.BottomSurface && SURFACE_MAP[props.BottomSurface] !== undefined)
+      btmS = SURFACE_MAP[props.BottomSurface];
+
+    xml += `<token name="TopSurface">${topS}</token>`;
+    xml += `<token name="BottomSurface">${btmS}</token>`;
+    xml += `<token name="LeftSurface">0</token>`;
+    xml += `<token name="RightSurface">0</token>`;
+    xml += `<token name="FrontSurface">0</token>`;
+    xml += `<token name="BackSurface">0</token>`;
   }
-  return null;
-}
 
-function extrairToken(nome, valor) {
-  if (typeof valor === "number") return Math.round(valor);
-  if (nome === "Material" && MAPA_MATERIAIS[valor] !== undefined) return MAPA_MATERIAIS[valor];
-  if ((nome === "Shape" || nome === "shape") && MAPA_SHAPES[valor] !== undefined) return MAPA_SHAPES[valor];
-  if (nome === "Face" && MAPA_NORMAL_ID[valor] !== undefined) return MAPA_NORMAL_ID[valor];
-  const num = Number(valor);
-  return Number.isFinite(num) ? Math.round(num) : 0;
-}
+  // 4. FORMA (shape minúsculo)
+  if (inst.ClassName === "Part") {
+    let shapeNum = 1; // Block
+    if (props.Shape && SHAPE_MAP[props.Shape] !== undefined)
+      shapeNum = SHAPE_MAP[props.Shape];
+    xml += `<token name="shape">${shapeNum}</token>`;
+  }
 
-function gerarXmlCompleto(dadosServicos) {
-  let contador = 0;
-  let totalParts = 0;
-  let totalItens = 0;
-  let totalScripts = 0;
-  const ignoradas = {};
-  const novoId = () => "RBX" + (++contador);
+  // 5. MATERIAL
+  if (props.Material !== undefined) {
+    const matNum =
+      typeof props.Material === "number"
+        ? props.Material
+        : MATERIAL_MAP[props.Material] || 256;
+    xml += `<token name="Material">${matNum}</token>`;
+  }
 
-  const processarPropriedades = (obj, classe) => {
-    const nomeInstancia = obj.Nome || obj.Name || obj.name || classe;
-    let p = `<string name="Name">${esc(nomeInstancia)}</string>`;
-    const props = obj.Propriedades || obj.Properties || obj.properties || {};
+  // 6. FACE (Texture / Decal)
+  if (props.Face !== undefined) {
+    const faceNum =
+      typeof props.Face === "number" ? props.Face : FACE_MAP[props.Face] || 1;
+    xml += `<token name="Face">${faceNum}</token>`;
+  }
 
-    const ehBasePart =
-      CLASSES_BASEPARTS.has(classe) ||
-      Array.isArray(obj.Position) ||
-      props.Position !== undefined ||
-      props.CFrame !== undefined;
+  // 7. DEMAIS PROPRIEDADES (Cores, Scripts, Texturas, Booleans)
+  for (const [k, v] of Object.entries(props)) {
+    if (
+      [
+        "size",
+        "Size",
+        "CFrame",
+        "cframe",
+        "Shape",
+        "shape",
+        "TopSurface",
+        "BottomSurface",
+        "LeftSurface",
+        "RightSurface",
+        "FrontSurface",
+        "BackSurface",
+        "Material",
+        "Face",
+      ].includes(k)
+    )
+      continue;
 
-    if (ehBasePart) {
-      totalParts++;
-      const rawPos = extrairVector3(obj.Position) || extrairVector3(props.Position) || [0, 0, 0];
-      const rawCF = extrairCFrame(props.CFrame) || extrairCFrame(obj.CFrame);
-      const cfFinal = rawCF || [rawPos[0], rawPos[1], rawPos[2], 1, 0, 0, 0, 1, 0, 0, 0, 1];
-      p += cframeXml("CFrame", cfFinal);
+    const nomeProp = esc(k);
 
-      const rawSize = extrairVector3(obj.Size) || extrairVector3(props.Size) || extrairVector3(props.size) || [4, 1.2, 2];
-      p += `<Vector3 name="size"><X>${rawSize[0]}</X><Y>${rawSize[1]}</Y><Z>${rawSize[2]}</Z></Vector3>`;
+    if (v === null || v === undefined) continue;
 
-      const rawColor = extrairColor3(obj.Color) || extrairColor3(props.Color) || extrairColor3(props.Color3) || [0.64, 0.64, 0.64];
-      p += `<Color3 name="Color"><R>${rawColor[0]}</R><G>${rawColor[1]}</G><B>${rawColor[2]}</B></Color3>`;
-      p += `<Color3uint8 name="Color3uint8">${packColor(rawColor[0], rawColor[1], rawColor[2])}</Color3uint8>`;
-
-      const rawAnchored = props.Anchored !== undefined ? props.Anchored : (props.SF_Anchored !== undefined ? props.SF_Anchored : obj.Anchored);
-      p += `<bool name="Anchored">${rawAnchored !== false}</bool>`;
-
-      if (classe === "SpawnLocation") {
-        p += `<bool name="Neutral">${props.Neutral !== false}</bool>`;
-        p += `<float name="Duration">${n(props.Duration ?? 10)}</float>`;
-        p += `<bool name="Enabled">${props.Enabled !== false}</bool>`;
+    if (typeof v === "boolean") {
+      xml += `<bool name="${nomeProp}">${v ? "true" : "false"}</bool>`;
+    } else if (typeof v === "number") {
+      xml += `<float name="${nomeProp}">${v}</float>`;
+    } else if (typeof v === "string") {
+      if (k === "Source" || k === "Script") {
+        xml += `<ProtectedString name="Source"><![CDATA[${cdata(v)}]]></ProtectedString>`;
+      } else if (
+        [
+          "Texture",
+          "MeshId",
+          "TextureID",
+          "ColorMap",
+          "NormalMap",
+          "MetalnessMap",
+          "RoughnessMap",
+        ].includes(k)
+      ) {
+        const url = formatarAsset(v);
+        if (url)
+          xml += `<Content name="${nomeProp}"><url>${esc(url)}</url></Content>`;
+        else xml += `<Content name="${nomeProp}"><null></null></Content>`;
+      } else {
+        xml += `<string name="${nomeProp}">${esc(v)}</string>`;
       }
+    } else if (
+      typeof v === "object" &&
+      v.R !== undefined &&
+      v.G !== undefined &&
+      v.B !== undefined
+    ) {
+      xml += `<Color3 name="${nomeProp}"><R>${v.R}</R><G>${v.G}</G><B>${v.B}</B></Color3>`;
+    } else if (
+      typeof v === "object" &&
+      v.X !== undefined &&
+      v.Y !== undefined &&
+      v.Z !== undefined
+    ) {
+      xml += `<Vector3 name="${nomeProp}"><X>${v.X}</X><Y>${v.Y}</Y><Z>${v.Z}</Z></Vector3>`;
     }
-
-    // Loop que processa qualquer propriedade (texturas, luzes, sequencias, etc.)
-    for (let [nomeBruto, v] of Object.entries(props)) {
-      if (nomeBruto.startsWith("@") || v === undefined || v === null) continue;
-      const nome = nomeBruto.replace(/^(SF_|SL_)/, "");
-
-      if (ehBasePart && [
-        "CFrame", "Color", "Color3", "Size", "size", "Position", "position",
-        "Anchored", "Color3uint8", "Neutral", "Duration", "Enabled"
-      ].includes(nome)) continue;
-
-      let valor = (v && typeof v === "object" && (v.Valor !== undefined || v.valor !== undefined))
-        ? (v.Valor ?? v.valor)
-        : v;
-
-      if (CONTENT.has(nome)) {
-        p += formatarContentXml(nome, valor);
-      } else if (TOKENS.has(nome) || nome === "Shape" || nome === "Face") {
-        p += `<token name="${nome === "Shape" ? "shape" : nome}">${extrairToken(nome, valor)}</token>`;
-      } else if (typeof valor === "boolean") {
-        p += `<bool name="${nome}">${valor === true}</bool>`;
-      } else if (typeof valor === "number") {
-        if (INTS.has(nome)) {
-          p += `<int name="${nome}">${Math.round(n(valor))}</int>`;
-        } else if (DOUBLES.has(nome)) {
-          p += `<double name="${nome}">${n(valor)}</double>`;
-        } else {
-          p += `<float name="${nome}">${n(valor)}</float>`;
-        }
-      } else if (typeof valor === "string") {
-        p += `<string name="${nome}">${esc(valor)}</string>`;
-      } else if (typeof valor === "object") {
-        const c3 = extrairColor3(valor);
-        const v3 = extrairVector3(valor);
-        const cf = extrairCFrame(valor);
-        if (c3) {
-          p += `<Color3 name="${nome}"><R>${c3[0]}</R><G>${c3[1]}</G><B>${c3[2]}</B></Color3>`;
-        } else if (v3) {
-          p += `<Vector3 name="${nome}"><X>${v3[0]}</X><Y>${v3[1]}</Y><Z>${v3[2]}</Z></Vector3>`;
-        } else if (cf) {
-          p += cframeXml(nome, cf);
-        } else if (valor.Pontos && Array.isArray(valor.Pontos)) {
-          if (valor.Pontos[0] && valor.Pontos[0].length === 4) {
-            p += `<ColorSequence name="${nome}">${valor.Pontos.map(k => `${n(k[0])} ${n(k[1])} ${n(k[2])} ${n(k[3])} 0 `).join("")}</ColorSequence>`;
-          } else {
-            p += `<NumberSequence name="${nome}">${valor.Pontos.map(k => `${n(k[0])} ${n(k[1])} ${n(k[2])} `).join("")}</NumberSequence>`;
-          }
-        }
-      }
-    }
-
-    if (CLASSES_SCRIPT.has(classe)) {
-      totalScripts++;
-      const codigoScript =
-        obj.Source ?? obj.source ?? obj.Codigo ?? obj.codigo ??
-        props.Source ?? props.source ?? props.Codigo ??
-        props.SF_Source ?? props.SL_Source ?? "";
-
-      p += `<ProtectedString name="Source"><![CDATA[${cdata(codigoScript)}]]></ProtectedString>`;
-    }
-
-    return p;
-  };
-
-  const converterItem = (obj) => {
-    if (!obj || typeof obj !== "object") return "";
-    if (ehDoStudio(obj)) return "";
-
-    let classe = obj.Classe || obj.ClassName || obj.classe || "Part";
-
-    if (CLASSES_BLOQUEADAS.has(classe)) {
-      ignoradas[classe] = (ignoradas[classe] || 0) + 1;
-      return "";
-    }
-
-    totalItens++;
-    const filhos = obj.Filhos || obj.Children || obj.filhos || [];
-    const filhosXml = filhos.map((f) => converterItem(f)).join("");
-    return `<Item class="${esc(classe)}" referent="${novoId()}"><Properties>${processarPropriedades(obj, classe)}</Properties>${filhosXml}</Item>`;
-  };
-
-  // Workspace
-  const workspaceObj = dadosServicos.Workspace || dadosServicos.workspace || { Filhos: [] };
-  const partsXml = (workspaceObj.Filhos || workspaceObj.Children || []).map((f) => converterItem(f)).join("\n");
-
-  // Lighting
-  const lightingObj = dadosServicos.Lighting || dadosServicos.lighting || { Filhos: [] };
-  const propsLighting = {};
-  for (const [nome, v] of Object.entries(lightingObj.Propriedades || lightingObj.Properties || {})) {
-    if (nome !== "Name") propsLighting[nome] = v;
   }
-  const lightingProps = processarPropriedades({ Nome: "Lighting", Propriedades: propsLighting }, "Lighting");
-  const lightingXml = (lightingObj.Filhos || lightingObj.Children || []).map((f) => converterItem(f)).join("\n");
 
-  // Demais Serviços
-  const servicosXml = SERVICOS_EXTRAS.map((nome) => {
-    const s = dadosServicos[nome] || { Filhos: [] };
-    const filhos = (s.Filhos || s.Children || []).map((f) => converterItem(f)).join("\n");
-    return `<Item class="${nome}" referent="${novoId()}"><Properties><string name="Name">${nome}</string></Properties>${filhos}</Item>`;
-  }).join("\n");
+  // Baseplate padrão se não tiver nome nem ancoragem definidos
+  if (inst.Name === "Baseplate") {
+    if (props.Anchored === undefined)
+      xml += `<bool name="Anchored">true</bool>`;
+    if (props.CanCollide === undefined)
+      xml += `<bool name="CanCollide">true</bool>`;
+  }
 
-  const xmlCompleto = `<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
-<External>null</External>
-<External>nil</External>
-<Item class="Workspace" referent="${novoId()}">
-<Properties>
-<string name="Name">Workspace</string>
-<bool name="FilteringEnabled">true</bool>
-</Properties>
-${partsXml}
-</Item>
-<Item class="Lighting" referent="${novoId()}">
-<Properties>
-${lightingProps}
-</Properties>
-${lightingXml}
-</Item>
-${servicosXml}
-</roblox>`;
+  xml += `</Properties>`;
 
-  return { xml: xmlCompleto, totalParts, totalItens, totalScripts, ignoradas };
-}
+  // Se for a Baseplate e não tiver a textura de grid, adiciona a textura lisa padrão do Roblox Studio
+  let temTextureFilho = false;
+  if (Array.isArray(inst.Filhos)) {
+    for (const f of inst.Filhos) {
+      if (f.ClassName === "Texture") temTextureFilho = true;
+      xml += serializarItemParaXml(f);
+    }
+  }
 
-async function publicarNoRoblox(universeId, placeId, apiKey, xml) {
-  const url = `https://apis.roblox.com/universes/v1/${universeId}/places/${placeId}/versions?versionType=Published`;
-  const buffer = Buffer.from(xml, "utf-8");
-  const r = await fetch(url, {
-    method: "POST",
-    headers: {
-      "x-api-key": apiKey,
-      "Content-Type": "application/xml",
-    },
-    body: buffer,
-  });
-  const texto = await r.text();
-  let json = null;
-  try { json = JSON.parse(texto); } catch (e) {}
-  return { ok: r.ok, status: r.status, texto, json };
+  if (inst.Name === "Baseplate" && !temTextureFilho) {
+    const refTex = `RBX_${contadorRef++}`;
+    xml += `<Item class="Texture" referent="${refTex}"><Properties>
+      <string name="Name">Texture</string>
+      <token name="Face">1</token>
+      <float name="StudsPerTileU">16</float>
+      <float name="StudsPerTileV">16</float>
+      <Content name="Texture"><url>rbxassetid://6372755229</url></Content>
+      <float name="Transparency">0.8</float>
+      <Color3 name="Color3"><R>0</R><G>0</G><B>0</B></Color3>
+    </Properties></Item>`;
+  }
+
+  xml += `</Item>`;
+  return xml;
 }
 
 export default async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-
-  if (req.method === "OPTIONS") return res.status(200).end();
-  if (req.method !== "POST") return res.status(200).json({ status: "online" });
+  if (req.method !== "POST") {
+    return res
+      .status(405)
+      .json({ sucesso: false, erro: "Método não permitido" });
+  }
 
   try {
-    let dados = req.body;
-    if (typeof dados === "string") {
-      try { dados = JSON.parse(dados); } catch (e) {}
-    }
+    const corpo = req.body || {};
+    let dadosMapa = corpo.dadosMapa;
 
-    let servicos = dados.Servicos || dados.servicos;
-    if (!servicos) {
-      let lista = dados.dadosMapa || dados.Workspace || dados;
-      if (typeof lista === "string") {
-        try { lista = JSON.parse(lista); } catch (e) {}
-      }
-      if (Array.isArray(lista)) {
-        servicos = { Workspace: { Filhos: lista }, Lighting: { Filhos: [] } };
-      } else if (lista && typeof lista === "object") {
-        servicos = lista.Workspace ? lista : { Workspace: lista, Lighting: { Filhos: [] } };
+    if (typeof dadosMapa === "string") {
+      try {
+        dadosMapa = JSON.parse(dadosMapa);
+      } catch (e) {
+        return res
+          .status(400)
+          .json({ sucesso: false, erro: "JSON do mapa inválido: " + e.message });
       }
     }
 
-    const { xml, totalParts, totalItens, totalScripts, ignoradas } = gerarXmlCompleto(servicos);
+    const universeId =
+      corpo.universeId ||
+      corpo.idUniversal ||
+      process.env.ROBLOX_UNIVERSE_ID;
+    const placeId =
+      corpo.placeId ||
+      corpo.idLocal ||
+      process.env.ROBLOX_PLACE_ID;
+    const apiKey =
+      corpo.apiKey ||
+      corpo.ApiKey ||
+      process.env.ROBLOX_OPEN_CLOUD_KEY;
 
-    const UNIVERSE_ID = process.env.ROBLOX_UNIVERSE_ID || dados.universeId;
-    const PLACE_ID = process.env.ROBLOX_PLACE_ID || dados.placeId;
-    const API_KEY = process.env.ROBLOX_OPEN_CLOUD_KEY || process.env.ROBLOX_API_KEY || dados.apiKey;
+    if (!universeId || !placeId || !apiKey) {
+      return res
+        .status(400)
+        .json({ sucesso: false, erro: "PlaceId, UniverseId ou ApiKey ausentes." });
+    }
 
-    if (!UNIVERSE_ID || !PLACE_ID || !API_KEY) {
-      return res.status(200).json({
-        status: "aviso",
-        mensagem: "XML completo gerado com sucesso!",
-        estatisticas: { totalParts, totalItens, totalScripts, ignoradas }
+    const servicos = (dadosMapa && dadosMapa.Servicos) || {};
+    const workspaceDados = servicos.Workspace || { Filhos: [] };
+    const lightingDados = servicos.Lighting || { Filhos: [] };
+
+    contadorRef = 1;
+
+    // Gerar XML completo do Roblox
+    let xmlCompleto = `<?xml version="1.0" encoding="utf-8"?>
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
+  <External>null</External>
+  <Item class="Workspace" referent="RBX_WORKSPACE">
+    <Properties>
+      <string name="Name">Workspace</string>
+      <bool name="FilteringEnabled">true</bool>
+    </Properties>`;
+
+    let temBaseplate = false;
+    for (const f of workspaceDados.Filhos || []) {
+      if (f.Name === "Baseplate") temBaseplate = true;
+      xmlCompleto += serializarItemParaXml(f);
+    }
+
+    // Se o mapa não tiver Baseplate, gera uma plana e lisa automaticamente
+    if (!temBaseplate) {
+      xmlCompleto += serializarItemParaXml({
+        ClassName: "Part",
+        Name: "Baseplate",
+        Propriedades: {
+          Name: "Baseplate",
+          Anchored: true,
+          CanCollide: true,
+          Material: "SmoothPlastic",
+          Color: { R: 0.38, G: 0.37, B: 0.38 },
+          Size: { X: 2048, Y: 16, Z: 2048 },
+          CFrame: { X: 0, Y: -8, Z: 0 },
+          TopSurface: "Smooth",
+          BottomSurface: "Smooth",
+        },
       });
     }
 
-    const resultadoRoblox = await publicarNoRoblox(UNIVERSE_ID, PLACE_ID, API_KEY, xml);
+    xmlCompleto += `</Item>
+  <Item class="Lighting" referent="RBX_LIGHTING">
+    <Properties>
+      <string name="Name">Lighting</string>
+    </Properties>`;
 
-    if (!resultadoRoblox.ok) {
-      return res.status(resultadoRoblox.status).json({
-        status: "erro_roblox",
-        detalhes: resultadoRoblox.json || resultadoRoblox.texto
+    for (const f of lightingDados.Filhos || []) {
+      xmlCompleto += serializarItemParaXml(f);
+    }
+
+    xmlCompleto += `</Item></roblox>`;
+
+    // Publicar no Roblox Open Cloud
+    const urlUpload = `https://apis.roblox.com/universes/v1/${universeId}/places/${placeId}/versions?versionType=Published`;
+    const resp = await fetch(urlUpload, {
+      method: "POST",
+      headers: {
+        "x-api-key": apiKey.trim(),
+        "Content-Type": "application/xml",
+      },
+      body: xmlCompleto,
+    });
+
+    const textoResposta = await resp.text();
+
+    if (!resp.ok) {
+      return res.status(resp.status).json({
+        sucesso: false,
+        erro: `Roblox Open Cloud HTTP ${resp.status}: ${textoResposta}`,
       });
     }
 
     return res.status(200).json({
-      status: "sucesso",
-      mensagem: "Mapa publicado com 100% dos objetos e texturas!",
-      estatisticas: { totalParts, totalItens, totalScripts, ignoradas }
+      sucesso: true,
+      mensagem: "Mapa publicado com sucesso no Roblox!",
+      respostaRoblox: textoResposta,
     });
-
-  } catch (erro) {
-    console.error("[Erro Vercel]:", erro);
-    return res.status(500).json({ status: "erro", erro: erro.message });
+  } catch (err) {
+    return res.status(500).json({ sucesso: false, erro: err.message });
   }
 }
