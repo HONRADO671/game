@@ -43,20 +43,29 @@ export default async function handler(req, res) {
       return isFinite(n) ? n : def;
     };
 
-    const formatColor = (c) => {
-      if (!c) return `<R>0.64</R><G>0.64</G><B>0.64</B>`;
+    const formatColorUint8 = (c) => {
       let r = 0.64, g = 0.64, b = 0.64;
-      if (typeof c === "object") {
+      if (c && typeof c === "object") {
         r = c.R !== undefined ? c.R : (c.r !== undefined ? c.r : (c[0] !== undefined ? c[0] : 0.64));
         g = c.G !== undefined ? c.G : (c.g !== undefined ? c.g : (c[1] !== undefined ? c[1] : 0.64));
         b = c.B !== undefined ? c.B : (c.b !== undefined ? c.b : (c[2] !== undefined ? c[2] : 0.64));
       }
-      if (r > 1 || g > 1 || b > 1) {
-        r = r / 255;
-        g = g / 255;
-        b = b / 255;
+      if (r > 1 || g > 1 || b > 1) { r /= 255; g /= 255; b /= 255; }
+      const ri = Math.max(0, Math.min(255, Math.round(num(r, 0.64) * 255)));
+      const gi = Math.max(0, Math.min(255, Math.round(num(g, 0.64) * 255)));
+      const bi = Math.max(0, Math.min(255, Math.round(num(b, 0.64) * 255)));
+      return (((0xFF << 24) | (ri << 16) | (gi << 8) | bi) >>> 0);
+    };
+
+    const formatColor3 = (tagName, c) => {
+      let r = 1, g = 1, b = 1;
+      if (c && typeof c === "object") {
+        r = c.R !== undefined ? c.R : (c.r !== undefined ? c.r : (c[0] !== undefined ? c[0] : 1));
+        g = c.G !== undefined ? c.G : (c.g !== undefined ? c.g : (c[1] !== undefined ? c[1] : 1));
+        b = c.B !== undefined ? c.B : (c.b !== undefined ? c.b : (c[2] !== undefined ? c[2] : 1));
       }
-      return `<R>${num(r, 0.64)}</R><G>${num(g, 0.64)}</G><B>${num(b, 0.64)}</B>`;
+      if (r > 1 || g > 1 || b > 1) { r /= 255; g /= 255; b /= 255; }
+      return `<Color3 name="${tagName}"><R>${num(r, 1)}</R><G>${num(g, 1)}</G><B>${num(b, 1)}</B></Color3>`;
     };
 
     const formatVector3 = (tagName, v, defX = 4, defY = 1, defZ = 2) => {
@@ -99,16 +108,18 @@ export default async function handler(req, res) {
     };
 
     const shapeTokens = { Ball: 0, Block: 1, Cylinder: 2 };
+    const isInstanceObj = (obj) => obj && typeof obj === "object" && !Array.isArray(obj) && (obj.ClassName || obj.className);
 
     const serializeItem = (item) => {
-      if (!item || typeof item !== "object") return "";
-      const className = item.ClassName || item.className || "Part";
+      if (!isInstanceObj(item)) return "";
+      const className = String(item.ClassName || item.className);
+      if (className === "Terrain" || className === "Camera") return "";
+
       const name = item.Name || item.name || className;
       const ref = getRef();
-
       let xmlProps = `<string name="Name">${esc(name)}</string>`;
 
-      const isBasePart = ["Part", "SpawnLocation", "WedgePart", "CornerWedgePart", "TrussPart"].includes(className);
+      const isBasePart = ["Part", "SpawnLocation", "WedgePart", "CornerWedgePart", "TrussPart", "Seat", "VehicleSeat"].includes(className);
 
       if (isBasePart) {
         xmlProps += `<bool name="Anchored">${item.Anchored !== false}</bool>`;
@@ -116,34 +127,29 @@ export default async function handler(req, res) {
         xmlProps += `<bool name="CastShadow">${item.CastShadow !== false}</bool>`;
         xmlProps += `<float name="Transparency">${num(item.Transparency, 0)}</float>`;
         xmlProps += `<float name="Reflectance">${num(item.Reflectance, 0)}</float>`;
-
-        const matVal = matTokens[item.Material] || 272;
-        xmlProps += `<token name="Material">${matVal}</token>`;
-
-        // Sem studs (Smooth)
+        xmlProps += `<token name="Material">${matTokens[item.Material] || 272}</token>`;
         xmlProps += `<token name="TopSurface">0</token>`;
         xmlProps += `<token name="BottomSurface">0</token>`;
         xmlProps += `<token name="FrontSurface">0</token>`;
         xmlProps += `<token name="BackSurface">0</token>`;
         xmlProps += `<token name="LeftSurface">0</token>`;
         xmlProps += `<token name="RightSurface">0</token>`;
-
         if (className === "Part") {
           const sVal = shapeTokens[item.Shape] !== undefined ? shapeTokens[item.Shape] : 1;
           xmlProps += `<token name="shape">${sVal}</token>`;
         }
-
-        // Tamanho com 'size' em minúsculo (evita virar cubos)
         xmlProps += formatVector3("size", item.Size, 4, 1, 2);
         xmlProps += formatCFrame(item.CFrame);
-        xmlProps += `<Color3 name="Color">${formatColor(item.Color)}</Color3>`;
-
+        xmlProps += `<Color3uint8 name="Color3uint8">${formatColorUint8(item.Color)}</Color3uint8>`;
         if (className === "SpawnLocation") {
-          xmlProps += `<bool name="Enabled">true</bool><int name="Duration">0</int>`;
+          xmlProps += `<bool name="Enabled">${item.Enabled !== false}</bool>`;
+          xmlProps += `<int name="Duration">${num(item.Duration, 0)}</int>`;
         }
-      } else if (className === "Script" || className === "LocalScript") {
+      } else if (className === "Script" || className === "LocalScript" || className === "ModuleScript") {
         xmlProps += `<ProtectedString name="Source">${esc(item.Source || "")}</ProtectedString>`;
-        xmlProps += `<bool name="Disabled">${item.Disabled === true}</bool>`;
+        if (className !== "ModuleScript") {
+          xmlProps += `<bool name="Disabled">${item.Disabled === true}</bool>`;
+        }
       } else if (className === "Decal" || className === "Texture") {
         const tex = String(item.Texture || "");
         const url = tex.match(/^\d+$/) ? `rbxassetid://${tex}` : tex;
@@ -154,46 +160,49 @@ export default async function handler(req, res) {
         xmlProps += `<Content name="MeshId"><url>${esc(item.MeshId || "")}</url></Content>`;
         xmlProps += `<Content name="TextureId"><url>${esc(item.TextureId || "")}</url></Content>`;
         xmlProps += formatVector3("Scale", item.Scale, 1, 1, 1);
+      } else if (className === "PointLight" || className === "SpotLight" || className === "SurfaceLight") {
+        xmlProps += `<float name="Brightness">${num(item.Brightness, 1)}</float>`;
+        xmlProps += `<float name="Range">${num(item.Range, 16)}</float>`;
+        xmlProps += formatColor3("Color", item.Color);
+        xmlProps += `<bool name="Enabled">${item.Enabled !== false}</bool>`;
       }
 
       let childrenXml = "";
-      const children = Array.isArray(item.Children)
-        ? item.Children
-        : (item.Children && typeof item.Children === "object" ? Object.values(item.Children) : []);
-
+      const children = Array.isArray(item.Children) ? item.Children : [];
       for (const child of children) {
         childrenXml += serializeItem(child);
       }
 
-      return `<Item class="${className}" referent="${ref}"><Properties>${xmlProps}</Properties>${childrenXml}</Item>`;
+      return `<Item class="${esc(className)}" referent="${ref}"><Properties>${xmlProps}</Properties>${childrenXml}</Item>`;
     };
 
-    // Montagem do Workspace
+    const extractList = (node) => {
+      if (Array.isArray(node)) return node;
+      if (node && typeof node === "object" && Array.isArray(node.Children)) return node.Children;
+      return [];
+    };
+
+    const wsList = extractList(mapData.Workspace || mapData.workspace || mapData.Itens || (Array.isArray(mapData) ? mapData : []));
+    const lightList = extractList(mapData.Lighting || mapData.lighting);
+
     let wsChildren = "";
-    const rawWs = mapData.Workspace || mapData.workspace || (Array.isArray(mapData) ? mapData : (mapData.Itens || []));
-    const wsList = Array.isArray(rawWs)
-      ? rawWs
-      : (rawWs && typeof rawWs === "object" ? Object.values(rawWs) : []);
-
+    let wsCount = 0;
     for (const item of wsList) {
-      wsChildren += serializeItem(item);
+      const s = serializeItem(item);
+      if (s) { wsChildren += s; wsCount++; }
     }
 
-    // Montagem do Lighting
     let lightChildren = "";
-    const rawLight = mapData.Lighting || mapData.lighting;
-    const lightList = Array.isArray(rawLight)
-      ? rawLight
-      : (rawLight && typeof rawLight === "object" ? Object.values(rawLight) : []);
-
+    let lightCount = 0;
     for (const lItem of lightList) {
-      lightChildren += serializeItem(lItem);
+      const s = serializeItem(lItem);
+      if (s) { lightChildren += s; lightCount++; }
     }
 
-    // XML .rbxlx 100% limpo e sem tags que quebram o C++ da Roblox
     const xml = `<?xml version="1.0" encoding="utf-8"?>
 <roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
   <External>null</External>
+  <External>nil</External>
   <Item class="Workspace" referent="RBX0">
     <Properties>
       <string name="Name">Workspace</string>
@@ -227,7 +236,14 @@ export default async function handler(req, res) {
     if (!rbxRes.ok) {
       return res.status(500).json({
         sucesso: false,
-        erro: `Roblox Open Cloud HTTP ${rbxRes.status}: ${resText}`
+        erro: `Roblox Open Cloud HTTP ${rbxRes.status}: ${resText}`,
+        debug: {
+          mapKeys: Object.keys(mapData || {}),
+          wsCount,
+          lightCount,
+          xmlBytes: xmlBuffer.byteLength,
+          xmlPreview: xml.slice(0, 700)
+        }
       });
     }
 
