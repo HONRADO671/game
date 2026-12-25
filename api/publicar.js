@@ -32,38 +32,39 @@ const esc = (s) =>
     .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
 // ============================================================
-// CONVERSOR UNIVERSAL DE PROPRIEDADES
+// FORMATADOR UNIVERSAL — aceita QUALQUER tipo do API-Dump
 // ============================================================
 const formatValue = (nome, v) => {
   if (!v || typeof v !== "object" || v.Tipo === undefined) return "";
   const t = v.Tipo;
+  const n = nome === "Size" ? "size" : (nome === "Shape" ? "shape" : nome);
 
-  if (t === "boolean") return `<bool name="${nome}">${v.Valor === true}</bool>`;
-  if (t === "string") return `<string name="${nome}">${esc(v.Valor)}</string>`;
-  if (t === "number") return `<float name="${nome}">${num(v.Valor)}</float>`;
-  if (t === "EnumItem") return `<token name="${nome}">${num(v.Valor)}</token>`;
-  if (t === "Vector2") return `<Vector2 name="${nome}"><X>${num(v.X)}</X><Y>${num(v.Y)}</Y></Vector2>`;
-  if (t === "Vector3") return `<Vector3 name="${nome}"><X>${num(v.X)}</X><Y>${num(v.Y)}</Y><Z>${num(v.Z)}</Z></Vector3>`;
-  if (t === "Color3") return `<Color3 name="${nome}"><R>${num(v.R)}</R><G>${num(v.G)}</G><B>${num(v.B)}</B></Color3>`;
-  if (t === "BrickColor") return `<int name="${nome}">${num(v.Number, 194)}</int>`;
+  if (t === "boolean") return `<bool name="${n}">${v.Valor === true}</bool>`;
+  if (t === "string") return `<string name="${n}">${esc(v.Valor)}</string>`;
+  if (t === "number") return `<float name="${n}">${num(v.Valor)}</float>`;
+  if (t === "EnumItem") return `<token name="${n}">${num(v.Valor)}</token>`;
+  if (t === "Vector2") return `<Vector2 name="${n}"><X>${num(v.X)}</X><Y>${num(v.Y)}</Y></Vector2>`;
+  if (t === "Vector3") return `<Vector3 name="${n}"><X>${num(v.X)}</X><Y>${num(v.Y)}</Y><Z>${num(v.Z)}</Z></Vector3>`;
+  if (t === "Color3") return `<Color3 name="${n}"><R>${num(v.R)}</R><G>${num(v.G)}</G><B>${num(v.B)}</B></Color3>`;
+  if (t === "BrickColor") return `<int name="${n}">${num(v.Number, 194)}</int>`;
   if (t === "CFrame") {
     const comps = v.Componentes || [0,0,0,1,0,0,0,1,0,0,0,1];
     const tags = ["X","Y","Z","R00","R01","R02","R10","R11","R12","R20","R21","R22"];
-    return `<CoordinateFrame name="${nome}">${tags.map((tag,i) => `<${tag}>${num(comps[i])}</${tag}>`).join("")}</CoordinateFrame>`;
+    return `<CoordinateFrame name="${n}">${tags.map((tag,i) => `<${tag}>${num(comps[i])}</${tag}>`).join("")}</CoordinateFrame>`;
   }
-  if (t === "UDim") return `<UDim name="${nome}"><S>${num(v.Scale)}</S><O>${num(v.Offset)}</O></UDim>`;
-  if (t === "UDim2") return `<UDim2 name="${nome}"><XS>${num(v.XScale)}</XS><XO>${num(v.XOffset)}</XO><YS>${num(v.YScale)}</YS><YO>${num(v.YOffset)}</YO></UDim2>`;
-  if (t === "NumberRange") return `<NumberRange name="${nome}"><Min>${num(v.Min)}</Min><Max>${num(v.Max)}</Max></NumberRange>`;
+  if (t === "UDim") return `<UDim name="${n}"><S>${num(v.Scale)}</S><O>${num(v.Offset)}</O></UDim>`;
+  if (t === "UDim2") return `<UDim2 name="${n}"><XS>${num(v.XScale)}</XS><XO>${num(v.XOffset)}</XO><YS>${num(v.YScale)}</YS><YO>${num(v.YOffset)}</YO></UDim2>`;
+  if (t === "NumberRange") return `<NumberRange name="${n}"><Min>${num(v.Min)}</Min><Max>${num(v.Max)}</Max></NumberRange>`;
   if (t === "NumberSequence") {
     const kps = (v.Keypoints || []).map(k => `<Keypoint><Time>${num(k.Time)}</Time><Value>${num(k.Value)}</Value></Keypoint>`).join("");
-    return `<NumberSequence name="${nome}">${kps}</NumberSequence>`;
+    return `<NumberSequence name="${n}">${kps}</NumberSequence>`;
   }
   if (t === "ColorSequence") {
     const kps = (v.Keypoints || []).map(k => `<Keypoint><Time>${num(k.Time)}</Time><Color><R>${num(k.R)}</R><G>${num(k.G)}</G><B>${num(k.B)}</B></Color></Keypoint>`).join("");
-    return `<ColorSequence name="${nome}">${kps}</ColorSequence>`;
+    return `<ColorSequence name="${n}">${kps}</ColorSequence>`;
   }
   if (t === "Font") {
-    return `<Font name="${nome}"><Family>${esc(v.Family)}</Family><Weight>${num(v.Weight)}</Weight><Style>${num(v.Style)}</Style></Font>`;
+    return `<Font name="${n}"><Family>${esc(v.Family)}</Family><Weight>${num(v.Weight)}</Weight><Style>${num(v.Style)}</Style></Font>`;
   }
   return "";
 };
@@ -74,6 +75,7 @@ const formatValue = (nome, v) => {
 function montarXml(mapData) {
   let refId = 0;
   const erros = [];
+  const ignorados = {};
   const item = (classe, props, filhos = "") =>
     `<Item class="${classe}" referent="RBX${refId++}"><Properties>${props}</Properties>${filhos}</Item>`;
 
@@ -82,11 +84,12 @@ function montarXml(mapData) {
       if (!obj || typeof obj !== "object" || Array.isArray(obj)) return "";
       const classe = getClassName(obj);
       if (!/^[A-Za-z][A-Za-z0-9]*$/.test(classe)) return "";
-      if (IGNORAR.has(classe)) return "";
+      if (IGNORAR.has(classe)) {
+        ignorados[classe] = (ignorados[classe] || 0) + 1;
+        return "";
+      }
 
       let p = `<string name="Name">${esc(getName(obj) || classe)}</string>`;
-
-      // Aplica TODAS as propriedades do objeto
       if (obj.Props && typeof obj.Props === "object") {
         for (const [nome, valor] of Object.entries(obj.Props)) {
           p += formatValue(nome, valor);
@@ -126,11 +129,11 @@ function montarXml(mapData) {
     contagem[s] = itens.length;
   }
 
-  // Se Workspace vazio, adiciona Baseplate
   if (!contagem.Workspace) {
     blocos.Workspace = serializar({
       Classe: "Part", Nome: "Baseplate",
       Props: {
+        Anchored: { Tipo: "boolean", Valor: true },
         Size: { Tipo: "Vector3", X: 512, Y: 20, Z: 512 },
         CFrame: { Tipo: "CFrame", Componentes: [0, -10, 0, 1,0,0,0,1,0,0,0,1] },
         Material: { Tipo: "EnumItem", Valor: 816 },
@@ -147,7 +150,7 @@ function montarXml(mapData) {
 ${SERVICOS.map((s) => item(s, `<string name="Name">${s}</string>`, blocos[s])).join("\n")}
 </roblox>`;
 
-  return { xml, contagem, total: refId, erros };
+  return { xml, contagem, ignorados, total: refId, erros };
 }
 
 // ============================================================
@@ -249,8 +252,8 @@ export default async function handler(req, res) {
     }
 
     const teste = raw.teste === true;
-    const { xml, contagem, total, erros } = montarXml(
-      teste ? [{ ClassName: "Part", Name: "Baseplate", Size: [64, 1, 64] }] : mapData
+    const { xml, contagem, ignorados, total, erros } = montarXml(
+      teste ? [{ Classe: "Part", Nome: "Baseplate", Props: {} }] : mapData
     );
 
     if (!total) {
@@ -258,7 +261,7 @@ export default async function handler(req, res) {
         sucesso: false,
         erro: "Nenhum objeto reconhecido no mapa.",
         _chaves: Object.keys(mapData || {}).slice(0, 30),
-        erros
+        ignorados, erros
       });
     }
 
@@ -280,17 +283,16 @@ export default async function handler(req, res) {
       wsCount: contagem.Workspace,
       lightCount: contagem.Lighting,
       contagem,
+      ignorados,
       xmlBytes: arquivo.byteLength,
       erroAssets,
       erros: erros.length > 0 ? erros : undefined
     };
 
     if (!r.ok) {
-      const semPermissao = statusAssets === 401 || statusAssets === 403;
       return res.status(502).json({
         sucesso: false,
         erro: `Roblox recusou (HTTP ${r.status}): ${r.texto}`,
-        dica: DICAS[semPermissao ? statusAssets : r.status],
         ...info,
         xmlPreview: xml.slice(0, 1500)
       });
