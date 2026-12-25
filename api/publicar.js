@@ -48,6 +48,7 @@ export default async function handler(req, res) {
       return isFinite(n) ? n : def;
     };
 
+    // CORREÇÃO 1: força byte superior FF (unsigned) sempre
     const formatColorUint8 = (c) => {
       let r = 0.64, g = 0.64, b = 0.64;
       if (c && typeof c === "object") {
@@ -123,8 +124,7 @@ export default async function handler(req, res) {
     const shapeTokens = { Ball: 0, Block: 1, Cylinder: 2 };
 
     // ============================================================
-    // ADAPTADOR — aceita formato PT (Classe/Nome/Filhos/Props)
-    // e formato EN (ClassName/Name/Children)
+    // ADAPTADOR — aceita formato PT e EN
     // ============================================================
     const getClassName = (o) => o.ClassName || o.className || o.Classe || o.classe || "";
     const getName = (o) => o.Name || o.name || o.Nome || o.nome || "";
@@ -136,16 +136,12 @@ export default async function handler(req, res) {
       return [];
     };
 
-    // extrai uma propriedade do objeto (aceita props diretas OU Props/Propriedades com Tipo/Valor)
     const getProp = (o, ...nomes) => {
       const props = o.Props || o.Propriedades || o.props || o.properties;
-
       for (const n of nomes) {
         let v = o[n];
         if (v === undefined && props) v = props[n];
         if (v === undefined) continue;
-
-        // formato { Tipo = "X", Valor = Y }
         if (v && typeof v === "object" && v.Tipo !== undefined) {
           if (v.Tipo === "EnumItem") return v.Name || v.Valor;
           if (v.Tipo === "Color3") return { R: v.R, G: v.G, B: v.B };
@@ -153,7 +149,6 @@ export default async function handler(req, res) {
           if (v.Tipo === "CFrame") return v.Componentes;
           return v.Valor;
         }
-
         return v;
       }
       return undefined;
@@ -163,6 +158,9 @@ export default async function handler(req, res) {
       obj && typeof obj === "object" && !Array.isArray(obj) &&
       (obj.ClassName || obj.className || obj.Classe || obj.classe);
 
+    // ============================================================
+    // SERIALIZA ITEM
+    // ============================================================
     const serializeItem = (item) => {
       if (!isInstanceObj(item)) return "";
 
@@ -291,7 +289,9 @@ export default async function handler(req, res) {
       return [];
     };
 
-    // pega dados do mapa (aceita Workspace/Filhos ou Workspace/Children)
+    // ============================================================
+    // PEGA DADOS DO MAPA
+    // ============================================================
     const ws = mapData.Workspace || mapData.workspace || mapData;
     const wsList = extractList(ws);
 
@@ -312,10 +312,8 @@ export default async function handler(req, res) {
       if (s) { lightChildren += s; lightCount++; }
     }
 
-    // Se não veio Baseplate/Spawn no workspace, adiciona padrão
-    const temBaseplate = wsChildren.includes('name="Baseplate"');
-    if (!temBaseplate && wsCount === 0) {
-      // adiciona Baseplate padrão
+    // Fallback Baseplate se workspace vazio
+    if (wsCount === 0) {
       wsChildren += `<Item class="Part" referent="${getRef()}">
         <Properties>
           <string name="Name">Baseplate</string>
@@ -345,6 +343,9 @@ export default async function handler(req, res) {
       wsCount++;
     }
 
+    // ============================================================
+    // XML FINAL (CORREÇÃO 2: sem FilteringEnabled)
+    // ============================================================
     const xml = `<?xml version="1.0" encoding="utf-8"?>
 <roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
   <External>null</External>
@@ -352,7 +353,6 @@ export default async function handler(req, res) {
   <Item class="Workspace" referent="RBX0">
     <Properties>
       <string name="Name">Workspace</string>
-      <bool name="FilteringEnabled">true</bool>
     </Properties>
     ${wsChildren}
   </Item>
@@ -371,6 +371,9 @@ export default async function handler(req, res) {
   <Item class="Teams" referent="RBX8"><Properties><string name="Name">Teams</string></Properties></Item>
 </roblox>`;
 
+    // ============================================================
+    // ENVIO (CORREÇÃO 3: sem Content-Length manual)
+    // ============================================================
     const xmlBuffer = Buffer.from(xml, "utf-8");
     const robloxUrl = `https://apis.roblox.com/universes/v1/${universeId}/places/${placeId}/versions?versionType=Published`;
 
@@ -378,8 +381,7 @@ export default async function handler(req, res) {
       method: "POST",
       headers: {
         "x-api-key": apiKey,
-        "Content-Type": "application/xml",
-        "Content-Length": String(xmlBuffer.byteLength)
+        "Content-Type": "application/xml"
       },
       body: xmlBuffer
     });
@@ -395,7 +397,7 @@ export default async function handler(req, res) {
           wsCount,
           lightCount,
           xmlBytes: xmlBuffer.byteLength,
-          xmlPreview: xml.slice(0, 700)
+          xmlPreview: xml.slice(0, 2000)
         }
       });
     }
