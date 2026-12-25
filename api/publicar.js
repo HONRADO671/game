@@ -48,7 +48,7 @@ export default async function handler(req, res) {
       return isFinite(n) ? n : def;
     };
 
-    // CORREÇÃO 1: força byte superior FF (unsigned) sempre
+    // CORREÇÃO 1: byte superior FF + unsigned
     const formatColorUint8 = (c) => {
       let r = 0.64, g = 0.64, b = 0.64;
       if (c && typeof c === "object") {
@@ -106,12 +106,7 @@ export default async function handler(req, res) {
         }
       }
 
-      return `<CoordinateFrame name="CFrame">
-        <X>${num(x)}</X><Y>${num(y)}</Y><Z>${num(z)}</Z>
-        <R00>${num(r00, 1)}</R00><R01>${num(r01)}</R01><R02>${num(r02)}</R02>
-        <R10>${num(r10)}</R10><R11>${num(r11, 1)}</R11><R12>${num(r12)}</R12>
-        <R20>${num(r20)}</R20><R21>${num(r21)}</R21><R22>${num(r22, 1)}</R22>
-      </CoordinateFrame>`;
+      return `<CoordinateFrame name="CFrame"><X>${num(x)}</X><Y>${num(y)}</Y><Z>${num(z)}</Z><R00>${num(r00, 1)}</R00><R01>${num(r01)}</R01><R02>${num(r02)}</R02><R10>${num(r10)}</R10><R11>${num(r11, 1)}</R11><R12>${num(r12)}</R12><R20>${num(r20)}</R20><R21>${num(r21)}</R21><R22>${num(r22, 1)}</R22></CoordinateFrame>`;
     };
 
     const matTokens = {
@@ -123,9 +118,6 @@ export default async function handler(req, res) {
 
     const shapeTokens = { Ball: 0, Block: 1, Cylinder: 2 };
 
-    // ============================================================
-    // ADAPTADOR — aceita formato PT e EN
-    // ============================================================
     const getClassName = (o) => o.ClassName || o.className || o.Classe || o.classe || "";
     const getName = (o) => o.Name || o.name || o.Nome || o.nome || "";
 
@@ -159,7 +151,7 @@ export default async function handler(req, res) {
       (obj.ClassName || obj.className || obj.Classe || obj.classe);
 
     // ============================================================
-    // SERIALIZA ITEM
+    // SERIALIZA ITEM (CORREÇÃO 2: remove propriedades problemáticas)
     // ============================================================
     const serializeItem = (item) => {
       if (!isInstanceObj(item)) return "";
@@ -213,7 +205,18 @@ export default async function handler(req, res) {
           xmlProps += `<token name="shape">${sVal}</token>`;
         }
 
-        xmlProps += formatVector3("size", size, 4, 1, 2);
+        // corrige tamanho gigante da Baseplate (cap em 512)
+        let sx = 4, sy = 1, sz = 2;
+        if (Array.isArray(size)) {
+          sx = Math.min(num(size[0], 4), 512);
+          sy = Math.min(num(size[1], 1), 512);
+          sz = Math.min(num(size[2], 2), 512);
+        } else if (size && typeof size === "object") {
+          sx = Math.min(num(size.X, 4), 512);
+          sy = Math.min(num(size.Y, 1), 512);
+          sz = Math.min(num(size.Z, 2), 512);
+        }
+        xmlProps += formatVector3("size", [sx, sy, sz], 4, 1, 2);
         xmlProps += formatCFrame(cframe);
         xmlProps += `<Color3uint8 name="Color3uint8">${formatColorUint8(color)}</Color3uint8>`;
 
@@ -289,9 +292,6 @@ export default async function handler(req, res) {
       return [];
     };
 
-    // ============================================================
-    // PEGA DADOS DO MAPA
-    // ============================================================
     const ws = mapData.Workspace || mapData.workspace || mapData;
     const wsList = extractList(ws);
 
@@ -312,7 +312,7 @@ export default async function handler(req, res) {
       if (s) { lightChildren += s; lightCount++; }
     }
 
-    // Fallback Baseplate se workspace vazio
+    // fallback Baseplate
     if (wsCount === 0) {
       wsChildren += `<Item class="Part" referent="${getRef()}">
         <Properties>
@@ -331,21 +331,14 @@ export default async function handler(req, res) {
           <token name="RightSurface">0</token>
           <token name="shape">1</token>
           <Vector3 name="size"><X>512</X><Y>20</Y><Z>512</Z></Vector3>
-          <CoordinateFrame name="CFrame">
-            <X>0</X><Y>-10</Y><Z>0</Z>
-            <R00>1</R00><R01>0</R01><R02>0</R02>
-            <R10>0</R10><R11>1</R11><R12>0</R12>
-            <R20>0</R20><R21>0</R21><R22>1</R22>
-          </CoordinateFrame>
+          <CoordinateFrame name="CFrame"><X>0</X><Y>-10</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
           <Color3uint8 name="Color3uint8">4288914085</Color3uint8>
         </Properties>
       </Item>`;
       wsCount++;
     }
 
-    // ============================================================
-    // XML FINAL (CORREÇÃO 2: sem FilteringEnabled)
-    // ============================================================
+    // CORREÇÃO 3: sem FilteringEnabled no Workspace
     const xml = `<?xml version="1.0" encoding="utf-8"?>
 <roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
   <External>null</External>
@@ -371,9 +364,7 @@ export default async function handler(req, res) {
   <Item class="Teams" referent="RBX8"><Properties><string name="Name">Teams</string></Properties></Item>
 </roblox>`;
 
-    // ============================================================
-    // ENVIO (CORREÇÃO 3: sem Content-Length manual)
-    // ============================================================
+    // CORREÇÃO 4: sem Content-Length manual
     const xmlBuffer = Buffer.from(xml, "utf-8");
     const robloxUrl = `https://apis.roblox.com/universes/v1/${universeId}/places/${placeId}/versions?versionType=Published`;
 
@@ -410,6 +401,7 @@ export default async function handler(req, res) {
       xmlBytes: xmlBuffer.byteLength,
       respostaRoblox: resText
     });
+
   } catch (err) {
     return res.status(500).json({ sucesso: false, erro: err.message });
   }
