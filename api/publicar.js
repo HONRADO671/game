@@ -9,15 +9,75 @@ const SERVICOS = [
   "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "SoundService", "Teams"
 ];
 
+// Objetos de runtime, ou que a API de publicação da Roblox não atualiza (ex.: Union)
 const IGNORAR = new Set([
   "Terrain", "Camera", "TouchTransmitter", "Player", "PlayerGui", "Backpack", "PlayerScripts",
   "UnionOperation", "NegateOperation", "IntersectOperation", "PartOperation",
   "SurfaceAppearance", "EditableImage", "EditableMesh", "WrapLayer", "WrapTarget"
 ]);
 
+const PARTES = new Set([
+  "Part", "SpawnLocation", "WedgePart", "CornerWedgePart",
+  "TrussPart", "Seat", "VehicleSeat", "MeshPart"
+]);
+
+const MATERIAIS = {
+  Plastic: 256, SmoothPlastic: 272, Neon: 288, Wood: 512, WoodPlanks: 528,
+  Marble: 784, Basalt: 788, Slate: 800, CrackedLava: 804, Concrete: 816,
+  Limestone: 820, Granite: 832, Pavement: 836, Brick: 848, Pebble: 864,
+  Cobblestone: 880, Rock: 896, Sandstone: 912, CorrodedMetal: 1040,
+  DiamondPlate: 1056, Foil: 1072, Metal: 1088, Grass: 1280, LeafyGrass: 1284,
+  Sand: 1296, Fabric: 1312, Snow: 1328, Mud: 1344, Ground: 1360, Asphalt: 1376,
+  Salt: 1392, Ice: 1536, Glacier: 1552, Glass: 1568, ForceField: 1584,
+  Cardboard: 2304, Carpet: 2305, CeramicTiles: 2306, ClayRoofTiles: 2307,
+  RoofShingles: 2308, Leather: 2309, Plaster: 2310, Rubber: 2311
+};
+const FORMATOS = { Ball: 0, Block: 1, Cylinder: 2, Wedge: 3, CornerWedge: 4 };
+const FACES = { Right: 0, Top: 1, Back: 2, Left: 3, Bottom: 4, Front: 5 };
+
+const DICAS = {
+  400: "Arquivo ou IDs recusados pela Roblox.",
+  401: "API key errada/expirada, ou a key bloqueia o IP do Vercel (libere 0.0.0.0/0).",
+  403: "Falta permissão na key: universe > publish e universe-places > write, com este jogo selecionado. Crie a key na sua conta, não no grupo.",
+  404: "placeId ou universeId errado.",
+  409: "Conflito: o place não é desse universe ou a conta bateu um limite de publicação.",
+  429: "Muitas publicações seguidas. Espere 1 minuto.",
+  500: "Erro interno da Roblox. Se repetir sempre, envie teste:true para isolar o problema."
+};
+
+// ============================================================
+// LEITURA DOS DADOS
+// ============================================================
 const getClassName = (o) => String(o?.ClassName || o?.className || o?.Classe || o?.classe || "");
 const getName = (o) => o?.Name || o?.name || o?.Nome || o?.nome || "";
 const getChildren = (o) => [o?.Children, o?.Filhos, o?.children].find(Array.isArray) || [];
+
+const getProp = (o, ...nomes) => {
+  const props = o.Props || o.Propriedades || o.props || o.properties;
+  for (const n of nomes) {
+    let v = o[n];
+    if (v === undefined && props) v = props[n];
+    if (v === undefined) continue;
+    if (v && typeof v === "object" && v.Tipo !== undefined) {
+      if (v.Tipo === "EnumItem") return v.Name || v.Valor;
+      if (v.Tipo === "Color3") return { R: v.R, G: v.G, B: v.B };
+      if (v.Tipo === "Vector3") return { X: v.X, Y: v.Y, Z: v.Z };
+      if (v.Tipo === "CFrame") return v.Componentes;
+      return v.Valor;
+    }
+    return v;
+  }
+  return undefined;
+};
+
+// ============================================================
+// FORMATAÇÃO XML
+// ============================================================
+const esc = (s) =>
+  s === null || s === undefined ? "" : String(s)
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\uFFFE\uFFFF]/g, "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
 const num = (v, def = 0) => {
   if (v === null || v === undefined || v === "") return def;
@@ -25,85 +85,124 @@ const num = (v, def = 0) => {
   return Number.isFinite(n) ? n : def;
 };
 
-const esc = (s) =>
-  s === null || s === undefined ? "" : String(s)
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\uFFFE\uFFFF]/g, "")
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+// aceita número, "Neon" ou "Enum.Material.Neon"
+const enumVal = (v, tabela, def) => {
+  if (v === null || v === undefined || v === "") return def;
+  if (Object.values(tabela).includes(Number(v))) return Number(v);
+  const nome = String(v).split(".").pop();
+  return Object.hasOwn(tabela, nome) ? tabela[nome] : def;
+};
 
-// ============================================================
-// FORMATADOR UNIVERSAL — aceita QUALQUER tipo do API-Dump
-// ============================================================
-const formatValue = (nome, v) => {
-  if (!v || typeof v !== "object" || v.Tipo === undefined) return "";
-  const t = v.Tipo;
-  const n = nome === "Size" ? "size" : (nome === "Shape" ? "shape" : nome);
+// lê [a,b,c], {X,Y,Z} ou {R,G,B}
+const tripla = (v, chaves, def) => {
+  if (!v || typeof v !== "object") return def;
+  return def.map((d, i) => num(v[chaves[i]] ?? v[chaves[i].toLowerCase()] ?? v[i], d));
+};
 
-  if (t === "boolean") return `<bool name="${n}">${v.Valor === true}</bool>`;
-  if (t === "string") return `<string name="${n}">${esc(v.Valor)}</string>`;
-  if (t === "number") return `<float name="${n}">${num(v.Valor)}</float>`;
-  if (t === "EnumItem") return `<token name="${n}">${num(v.Valor)}</token>`;
-  if (t === "Vector2") return `<Vector2 name="${n}"><X>${num(v.X)}</X><Y>${num(v.Y)}</Y></Vector2>`;
-  if (t === "Vector3") return `<Vector3 name="${n}"><X>${num(v.X)}</X><Y>${num(v.Y)}</Y><Z>${num(v.Z)}</Z></Vector3>`;
-  if (t === "Color3") return `<Color3 name="${n}"><R>${num(v.R)}</R><G>${num(v.G)}</G><B>${num(v.B)}</B></Color3>`;
-  if (t === "BrickColor") return `<int name="${n}">${num(v.Number, 194)}</int>`;
-  if (t === "CFrame") {
-    const comps = v.Componentes || [0,0,0,1,0,0,0,1,0,0,0,1];
-    const tags = ["X","Y","Z","R00","R01","R02","R10","R11","R12","R20","R21","R22"];
-    return `<CoordinateFrame name="${n}">${tags.map((tag,i) => `<${tag}>${num(comps[i])}</${tag}>`).join("")}</CoordinateFrame>`;
+const rgb = (v, def) => {
+  const c = tripla(v, "RGB", def);
+  return c.some((x) => x > 1) ? c.map((x) => x / 255) : c;
+};
+
+const color3uint8 = (v) => {
+  const [r, g, b] = rgb(v, [0.64, 0.64, 0.64]).map((x) => Math.max(0, Math.min(255, Math.round(x * 255))));
+  return ((0xff << 24) | (r << 16) | (g << 8) | b) >>> 0;
+};
+
+const color3 = (nome, v) => {
+  const [r, g, b] = rgb(v, [1, 1, 1]);
+  return `<Color3 name="${nome}"><R>${r}</R><G>${g}</G><B>${b}</B></Color3>`;
+};
+
+const vector3 = (nome, [x, y, z]) => `<Vector3 name="${nome}"><X>${x}</X><Y>${y}</Y><Z>${z}</Z></Vector3>`;
+
+const cframe = (cf, pos) => {
+  let c = Array.isArray(cf) ? cf : cf?.Componentes;
+  if (!Array.isArray(c) || c.length < 12) {
+    c = [...tripla(cf || pos, "XYZ", [0, 0, 0]), 1, 0, 0, 0, 1, 0, 0, 0, 1];
   }
-  if (t === "UDim") return `<UDim name="${n}"><S>${num(v.Scale)}</S><O>${num(v.Offset)}</O></UDim>`;
-  if (t === "UDim2") return `<UDim2 name="${n}"><XS>${num(v.XScale)}</XS><XO>${num(v.XOffset)}</XO><YS>${num(v.YScale)}</YS><YO>${num(v.YOffset)}</YO></UDim2>`;
-  if (t === "NumberRange") return `<NumberRange name="${n}"><Min>${num(v.Min)}</Min><Max>${num(v.Max)}</Max></NumberRange>`;
-  if (t === "NumberSequence") {
-    const kps = (v.Keypoints || []).map(k => `<Keypoint><Time>${num(k.Time)}</Time><Value>${num(k.Value)}</Value></Keypoint>`).join("");
-    return `<NumberSequence name="${n}">${kps}</NumberSequence>`;
-  }
-  if (t === "ColorSequence") {
-    const kps = (v.Keypoints || []).map(k => `<Keypoint><Time>${num(k.Time)}</Time><Color><R>${num(k.R)}</R><G>${num(k.G)}</G><B>${num(k.B)}</B></Color></Keypoint>`).join("");
-    return `<ColorSequence name="${n}">${kps}</ColorSequence>`;
-  }
-  if (t === "Font") {
-    return `<Font name="${n}"><Family>${esc(v.Family)}</Family><Weight>${num(v.Weight)}</Weight><Style>${num(v.Style)}</Style></Font>`;
-  }
-  return "";
+  const tags = ["X", "Y", "Z", "R00", "R01", "R02", "R10", "R11", "R12", "R20", "R21", "R22"];
+  const padrao = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+  return `<CoordinateFrame name="CFrame">${tags.map((t, i) => `<${t}>${num(c[i], padrao[i])}</${t}>`).join("")}</CoordinateFrame>`;
+};
+
+const content = (nome, v) => {
+  let s = String(v ?? "");
+  if (/^\d+$/.test(s)) s = `rbxassetid://${s}`;
+  return `<Content name="${nome}">${s ? `<url>${esc(s)}</url>` : "<null></null>"}</Content>`;
 };
 
 // ============================================================
-// MONTAGEM DO XML
+// MONTA O ARQUIVO .rbxlx
 // ============================================================
 function montarXml(mapData) {
   let refId = 0;
-  const erros = [];
   const ignorados = {};
   const item = (classe, props, filhos = "") =>
     `<Item class="${classe}" referent="RBX${refId++}"><Properties>${props}</Properties>${filhos}</Item>`;
 
   const serializar = (obj) => {
-    try {
-      if (!obj || typeof obj !== "object" || Array.isArray(obj)) return "";
-      const classe = getClassName(obj);
-      if (!/^[A-Za-z][A-Za-z0-9]*$/.test(classe)) return "";
-      if (IGNORAR.has(classe)) {
-        ignorados[classe] = (ignorados[classe] || 0) + 1;
-        return "";
-      }
-
-      let p = `<string name="Name">${esc(getName(obj) || classe)}</string>`;
-      if (obj.Props && typeof obj.Props === "object") {
-        for (const [nome, valor] of Object.entries(obj.Props)) {
-          p += formatValue(nome, valor);
-        }
-      }
-
-      const filhosXml = getChildren(obj).map(serializar).filter(Boolean).join("");
-      return item(classe, p, filhosXml);
-    } catch (e) {
-      erros.push(`${getClassName(obj)}: ${e.message}`);
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return "";
+    const classe = getClassName(obj);
+    if (!/^[A-Za-z][A-Za-z0-9]*$/.test(classe)) return "";
+    if (IGNORAR.has(classe)) {
+      ignorados[classe] = (ignorados[classe] || 0) + 1;
       return "";
     }
+
+    const bool = (n, def) => `<bool name="${n}">${String(getProp(obj, n) ?? def) === "true"}</bool>`;
+    const float = (n, def) => `<float name="${n}">${num(getProp(obj, n), def)}</float>`;
+    let p = `<string name="Name">${esc(getName(obj) || classe)}</string>`;
+
+    if (PARTES.has(classe)) {
+      const size = tripla(getProp(obj, "Size"), "XYZ", [4, 1, 2]).map((n) => Math.min(Math.max(n, 0.001), 2048));
+      p += bool("Anchored", true) + bool("CanCollide", true) + bool("CastShadow", true);
+      p += float("Transparency", 0) + float("Reflectance", 0);
+      p += `<token name="Material">${enumVal(getProp(obj, "Material"), MATERIAIS, 272)}</token>`;
+      for (const f of ["Top", "Bottom", "Front", "Back", "Left", "Right"]) p += `<token name="${f}Surface">0</token>`;
+      p += vector3("size", size) + cframe(getProp(obj, "CFrame"), getProp(obj, "Position"));
+      p += `<Color3uint8 name="Color3uint8">${color3uint8(getProp(obj, "Color"))}</Color3uint8>`;
+      if (classe === "Part") p += `<token name="shape">${enumVal(getProp(obj, "Shape"), FORMATOS, 1)}</token>`;
+      if (classe === "SpawnLocation") {
+        p += bool("Enabled", true) + `<int name="Duration">${Math.round(num(getProp(obj, "Duration"), 0))}</int>`;
+      }
+      if (classe === "MeshPart") {
+        p += content("MeshId", getProp(obj, "MeshId")) + content("TextureID", getProp(obj, "TextureID", "TextureId"));
+      }
+    } else if (classe === "Script" || classe === "LocalScript" || classe === "ModuleScript") {
+      p += `<ProtectedString name="Source">${esc(getProp(obj, "Source"))}</ProtectedString>`;
+      if (classe !== "ModuleScript") p += bool("Disabled", false);
+    } else if (classe === "Decal" || classe === "Texture") {
+      p += content("Texture", getProp(obj, "Texture"));
+      p += `<token name="Face">${enumVal(getProp(obj, "Face"), FACES, 5)}</token>` + float("Transparency", 0);
+    } else if (classe === "SpecialMesh") {
+      p += content("MeshId", getProp(obj, "MeshId")) + content("TextureId", getProp(obj, "TextureId"));
+      p += vector3("Scale", tripla(getProp(obj, "Scale"), "XYZ", [1, 1, 1]));
+    } else if (classe === "PointLight" || classe === "SpotLight" || classe === "SurfaceLight") {
+      p += float("Brightness", 1) + float("Range", 16) + color3("Color", getProp(obj, "Color")) + bool("Enabled", true);
+    } else if (classe === "Sky") {
+      for (const t of ["SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp", "SunTextureId", "MoonTextureId"]) {
+        if (getProp(obj, t)) p += content(t, getProp(obj, t));
+      }
+      p += bool("CelestialBodiesShown", true) + `<int name="StarCount">${Math.round(num(getProp(obj, "StarCount"), 3000))}</int>`;
+      p += float("SunAngularSize", 21) + float("MoonAngularSize", 11);
+    } else if (classe === "Atmosphere") {
+      p += float("Density", 0.3) + float("Haze", 1.5) + float("Glare", 0.2) + float("Offset", 0.25);
+      p += color3("Color", getProp(obj, "Color")) + color3("Decay", getProp(obj, "Decay"));
+    } else if (["BloomEffect", "ColorCorrectionEffect", "SunRaysEffect", "DepthOfFieldEffect"].includes(classe)) {
+      p += bool("Enabled", true);
+      for (const n of ["Intensity", "Size", "Threshold"]) {
+        if (getProp(obj, n) !== undefined) p += float(n, 0);
+      }
+    } else if (classe === "UICorner") {
+      const raio = getProp(obj, "CornerRadius");
+      p += `<UDim name="CornerRadius"><S>${num(raio?.Scale)}</S><O>${Math.round(num(raio?.Offset ?? raio))}</O></UDim>`;
+    }
+
+    return item(classe, p, getChildren(obj).map(serializar).join(""));
   };
 
+  // separa cada objeto no seu serviço (Workspace, Lighting, ServerScriptService...)
   const conteudo = Object.fromEntries(SERVICOS.map((s) => [s, []]));
   const distribuir = (no, destino) => {
     if (Array.isArray(no)) return no.forEach((n) => distribuir(n, destino));
@@ -128,19 +227,12 @@ function montarXml(mapData) {
     blocos[s] = itens.join("");
     contagem[s] = itens.length;
   }
+  const total = Object.values(contagem).reduce((a, b) => a + b, 0);
 
   if (!contagem.Workspace) {
     blocos.Workspace = serializar({
-      Classe: "Part", Nome: "Baseplate",
-      Props: {
-        Anchored: { Tipo: "boolean", Valor: true },
-        Size: { Tipo: "Vector3", X: 512, Y: 20, Z: 512 },
-        CFrame: { Tipo: "CFrame", Componentes: [0, -10, 0, 1,0,0,0,1,0,0,0,1] },
-        Material: { Tipo: "EnumItem", Valor: 816 },
-        Color: { Tipo: "Color3", R: 0.39, G: 0.39, B: 0.39 }
-      }
+      ClassName: "Part", Name: "Baseplate", Size: [512, 20, 512], CFrame: [0, -10, 0], Material: "Concrete"
     });
-    contagem.Workspace = 1;
   }
 
   const xml = `<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
@@ -150,7 +242,7 @@ function montarXml(mapData) {
 ${SERVICOS.map((s) => item(s, `<string name="Name">${s}</string>`, blocos[s])).join("\n")}
 </roblox>`;
 
-  return { xml, contagem, ignorados, total: refId, erros };
+  return { xml, contagem, ignorados, total };
 }
 
 // ============================================================
@@ -164,6 +256,7 @@ async function chamar(url, opcoes) {
   return { ok: r.ok, status: r.status, texto: texto.slice(0, 500), json };
 }
 
+// repete só quando a falha é do lado da Roblox
 async function comRepeticao(fazer) {
   let r;
   for (let i = 1; i <= 3; i++) {
@@ -174,6 +267,7 @@ async function comRepeticao(fazer) {
   return r;
 }
 
+// API atual da documentação (Assets API): diz o motivo quando falha
 async function publicarAssets({ placeId, apiKey, arquivo, publicar }) {
   const envio = await comRepeticao(() => {
     const form = new FormData();
@@ -201,6 +295,7 @@ async function publicarAssets({ placeId, apiKey, arquivo, publicar }) {
   return { ok: true, aceito: true, pendente: !op?.done, versao: op?.response?.revisionId, operationId };
 }
 
+// API antiga, usada só se a nova recusar o envio
 async function publicarAntigo({ universeId, placeId, apiKey, arquivo, publicar }) {
   const tipo = publicar ? "Published" : "Saved";
   const r = await comRepeticao(() =>
@@ -251,17 +346,18 @@ export default async function handler(req, res) {
       });
     }
 
+    // teste:true SALVA (sem publicar) um mapa só com uma base. Use num place de teste.
     const teste = raw.teste === true;
-    const { xml, contagem, ignorados, total, erros } = montarXml(
-      teste ? [{ Classe: "Part", Nome: "Baseplate", Props: {} }] : mapData
+    const { xml, contagem, ignorados, total } = montarXml(
+      teste ? [{ ClassName: "Part", Name: "Baseplate", Size: [64, 1, 64] }] : mapData
     );
 
     if (!total) {
       return res.status(400).json({
         sucesso: false,
-        erro: "Nenhum objeto reconhecido no mapa.",
+        erro: "Nenhum objeto reconhecido no mapa. Não publiquei, para não apagar o seu place.",
         _chaves: Object.keys(mapData || {}).slice(0, 30),
-        ignorados, erros
+        ignorados
       });
     }
 
@@ -285,14 +381,15 @@ export default async function handler(req, res) {
       contagem,
       ignorados,
       xmlBytes: arquivo.byteLength,
-      erroAssets,
-      erros: erros.length > 0 ? erros : undefined
+      erroAssets
     };
 
     if (!r.ok) {
+      const semPermissao = statusAssets === 401 || statusAssets === 403;
       return res.status(502).json({
         sucesso: false,
         erro: `Roblox recusou (HTTP ${r.status}): ${r.texto}`,
+        dica: DICAS[semPermissao ? statusAssets : r.status],
         ...info,
         xmlPreview: xml.slice(0, 1500)
       });
@@ -302,18 +399,13 @@ export default async function handler(req, res) {
       sucesso: true,
       pendente: !!r.pendente,
       mensagem: r.pendente
-        ? "Enviado; a Roblox ainda está processando."
+        ? "Enviado; a Roblox ainda está processando. Confira o histórico de versões."
         : teste ? "Teste salvo (não publicado)." : "Mapa publicado com sucesso no Roblox!",
       versao: r.versao,
       operationId: r.operationId,
       ...info
     });
   } catch (err) {
-    console.error("Erro handler:", err);
-    return res.status(500).json({
-      sucesso: false,
-      erro: `Erro no servidor: ${err.message}`,
-      stack: err.stack?.split("\n").slice(0, 5)
-    });
+    return res.status(500).json({ sucesso: false, erro: `Erro no servidor: ${err.message}` });
   }
 }
