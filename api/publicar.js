@@ -126,11 +126,97 @@ const cframe = (cf, pos) => {
   return `<CoordinateFrame name="CFrame">${tags.map((t, i) => `<${t}>${num(c[i], padrao[i])}</${t}>`).join("")}</CoordinateFrame>`;
 };
 
+const cframeDe = (pos) => [...tripla(pos, "XYZ", [0, 0, 0]), 1, 0, 0, 0, 1, 0, 0, 0, 1];
+
 const content = (nome, v) => {
   let s = String(v ?? "");
   if (/^\d+$/.test(s)) s = `rbxassetid://${s}`;
   return `<Content name="${nome}">${s ? `<url>${esc(s)}</url>` : "<null></null>"}</Content>`;
 };
+
+
+// ============================================================
+// CONVERSOR GERAL: qualquer propriedade -> XML
+// ============================================================
+const INTS = new Set(["ZIndex","LayoutOrder","BorderSizePixel","DisplayOrder","MaxVisibleGraphemes",
+  "MaxTextSize","MinTextSize","FillDirectionMaxCells","StarCount","Duration"]);
+const CONTEUDO = new Set(["Texture","Image","HoverImage","PressedImage","SoundId","MeshId","TextureID",
+  "TextureId","AnimationId","SkyboxBk","SkyboxDn","SkyboxFt","SkyboxLf","SkyboxRt","SkyboxUp",
+  "SunTextureId","MoonTextureId","ShirtTemplate","PantsTemplate","Graphic"]);
+// nomes que mudam no arquivo
+const RENOMEAR = {
+  Fire: { Size: "size_xml", Heat: "heat_xml" },
+  Smoke: { Size: "size_xml", Opacity: "opacity_xml", RiseVelocity: "riseVelocity_xml" }
+};
+
+const lerProps = (o) => {
+  const p = o.Props || o.Propriedades || o.props || o.properties;
+  if (p && typeof p === "object") return p;
+  const fora = ["ClassName","className","Classe","classe","Name","name","Nome","nome",
+    "Children","children","Filhos","Id"];
+  return Object.fromEntries(Object.entries(o).filter(([k]) => !fora.includes(k)));
+};
+
+const hora = (h) => {
+  const s = Math.round((((h % 24) + 24) % 24) * 3600) % 86400;
+  return [s / 3600, (s % 3600) / 60, s % 60].map((n) => String(Math.floor(n)).padStart(2, "0")).join(":");
+};
+
+// devolve o XML da propriedade, ou null se não souber converter
+function propXml(classe, chave, v, refs) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(chave) || v === null || v === undefined) return null;
+  const parte = PARTES.has(classe);
+  if (parte && ["Position","Orientation","Rotation","BrickColor"].includes(chave)) return "";
+  if (chave === "ClockTime") return `<string name="TimeOfDay">${hora(num(v))}</string>`;
+  const nome = RENOMEAR[classe]?.[chave] || (parte && chave === "Size" ? "size" : chave === "Shape" ? "shape" : chave);
+  const t = typeof v === "object" ? v.Tipo : undefined;
+  const tag = (tipo, corpo) => `<${tipo} name="${nome}">${corpo}</${tipo}>`;
+  const n = (x, d = 0) => num(x, d);
+
+  if (parte && chave === "Size") {
+    return vector3("size", tripla(v, "XYZ", [4, 1, 2]).map((x) => Math.min(Math.max(x, 0.001), 2048)));
+  }
+  if (chave === "Source") return tag("ProtectedString", esc(v.Valor ?? v));
+  if (parte && chave === "Color") return `<Color3uint8 name="Color3uint8">${color3uint8(v)}</Color3uint8>`;
+  if (chave === "CFrame" || t === "CFrame") return cframe(v).replace('name="CFrame"', `name="${nome}"`);
+  const TABELA = { Material: MATERIAIS, Shape: FORMATOS, Face: FACES }[chave];
+  if (TABELA) {
+    const bruto = typeof v === "object" ? v.Value ?? v.Valor ?? v.Name : v;
+    const e = enumVal(typeof v === "object" && v.Name ? v.Name : bruto, TABELA, null);
+    return e === null ? null : tag("token", e);
+  }
+  switch (t) {
+    case "EnumItem": {
+      const e = v.Value ?? v.Valor;
+      return Number.isFinite(Number(e)) && e !== "" ? tag("token", Number(e)) : null;
+    }
+    case "Color3": return color3(nome, v);
+    case "Vector3": return vector3(nome, tripla(v, "XYZ", [0, 0, 0]));
+    case "Vector2": return tag("Vector2", `<X>${n(v.X)}</X><Y>${n(v.Y)}</Y>`);
+    case "UDim": return tag("UDim", `<S>${n(v.S)}</S><O>${Math.round(n(v.O))}</O>`);
+    case "UDim2": return tag("UDim2", `<XS>${n(v.XS)}</XS><XO>${Math.round(n(v.XO))}</XO><YS>${n(v.YS)}</YS><YO>${Math.round(n(v.YO))}</YO>`);
+    case "BrickColor": return tag("int", Math.round(n(v.Valor)));
+    case "NumberRange": return tag("NumberRange", `${n(v.Min)} ${n(v.Max)} `);
+    case "NumberSequence": return tag("NumberSequence", v.Pontos.map((p) => `${n(p[0])} ${n(p[1])} ${n(p[2])} `).join(""));
+    case "ColorSequence": return tag("ColorSequence", v.Pontos.map((p) => `${n(p[0])} ${n(p[1])} ${n(p[2])} ${n(p[3])} 0 `).join(""));
+    case "Rect": return tag("Rect2D", `<min><X>${n(v.MinX)}</X><Y>${n(v.MinY)}</Y></min><max><X>${n(v.MaxX)}</X><Y>${n(v.MaxY)}</Y></max>`);
+    case "Font": return tag("Font", `<Family><url>${esc(v.Familia)}</url></Family><Weight>${n(v.Peso, 400)}</Weight><Style>${v.Estilo === "Italic" ? "Italic" : "Normal"}</Style>`);
+    case "Ref": return tag("Ref", refs.get(String(v.Id)) || "null");
+    case "Conteudo": return content(nome, v.Valor);
+    case "int": case "int64": return tag(t, Math.round(n(v.Valor)));
+    case "double": return tag(t, n(v.Valor));
+  }
+  if (t !== undefined) v = v.Valor;
+  if (CONTEUDO.has(chave)) return content(nome, v);
+  if (typeof v === "boolean") return tag("bool", v);
+  if (typeof v === "string") return tag("string", esc(v));
+  if (typeof v === "number" && Number.isFinite(v)) {
+    if (chave === "Value" && classe === "IntValue") return tag("int64", Math.round(v));
+    if (chave === "Value" && classe === "NumberValue") return tag("double", v);
+    return INTS.has(chave) ? tag("int", Math.round(v)) : tag("float", v);
+  }
+  return null;
+}
 
 // ============================================================
 // MONTA O ARQUIVO .rbxlx
@@ -138,8 +224,30 @@ const content = (nome, v) => {
 function montarXml(mapData) {
   let refId = 0;
   const ignorados = {};
-  const item = (classe, props, filhos = "") =>
-    `<Item class="${classe}" referent="RBX${refId++}"><Properties>${props}</Properties>${filhos}</Item>`;
+  const naoConvertidas = {};
+  const erros = [];
+  const refs = new Map(); // Id enviado -> referent
+  const item = (classe, props, filhos = "", ref = `RBX${refId++}`) =>
+    `<Item class="${classe}" referent="${ref}"><Properties>${props}</Properties>${filhos}</Item>`;
+
+  const mapearIds = (no) => {
+    if (!no || typeof no !== "object") return;
+    if (no.Id !== undefined && getClassName(no)) refs.set(String(no.Id), `RBX${refId++}`);
+    Object.values(no).forEach(mapearIds);
+  };
+  mapearIds(mapData);
+
+  const converter = (classe, props) => {
+    let xml = "";
+    for (const [chave, v] of Object.entries(props)) {
+      if (chave === "Name") continue;
+      let x = null;
+      try { x = propXml(classe, chave, v, refs); } catch (e) { erros.push(`${classe}.${chave}: ${e.message}`); }
+      if (x === null) naoConvertidas[`${classe}.${chave}`] = true;
+      else xml += x;
+    }
+    return xml;
+  };
 
   const serializar = (obj) => {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return "";
@@ -149,68 +257,30 @@ function montarXml(mapData) {
       ignorados[classe] = (ignorados[classe] || 0) + 1;
       return "";
     }
-
-    const bool = (n, def) => `<bool name="${n}">${String(getProp(obj, n) ?? def) === "true"}</bool>`;
-    const float = (n, def) => `<float name="${n}">${num(getProp(obj, n), def)}</float>`;
-    let p = `<string name="Name">${esc(getName(obj) || classe)}</string>`;
-
+    const props = { ...lerProps(obj) };
     if (PARTES.has(classe)) {
-      const size = tripla(getProp(obj, "Size"), "XYZ", [4, 1, 2]).map((n) => Math.min(Math.max(n, 0.001), 2048));
-      p += bool("Anchored", true) + bool("CanCollide", true) + bool("CastShadow", true);
-      p += float("Transparency", 0) + float("Reflectance", 0);
-      p += `<token name="Material">${enumVal(getProp(obj, "Material"), MATERIAIS, 272)}</token>`;
-      for (const f of ["Top", "Bottom", "Front", "Back", "Left", "Right"]) p += `<token name="${f}Surface">0</token>`;
-      p += vector3("size", size) + cframe(getProp(obj, "CFrame"), getProp(obj, "Position"));
-      p += `<Color3uint8 name="Color3uint8">${color3uint8(getProp(obj, "Color"))}</Color3uint8>`;
-      if (classe === "Part") p += `<token name="shape">${enumVal(getProp(obj, "Shape"), FORMATOS, 1)}</token>`;
-      if (classe === "SpawnLocation") {
-        p += bool("Enabled", true) + `<int name="Duration">${Math.round(num(getProp(obj, "Duration"), 0))}</int>`;
-      }
-      if (classe === "MeshPart") {
-        p += content("MeshId", getProp(obj, "MeshId")) + content("TextureID", getProp(obj, "TextureID", "TextureId"));
-      }
-    } else if (classe === "Script" || classe === "LocalScript" || classe === "ModuleScript") {
-      p += `<ProtectedString name="Source">${esc(getProp(obj, "Source"))}</ProtectedString>`;
-      if (classe !== "ModuleScript") p += bool("Disabled", false);
-    } else if (classe === "Decal" || classe === "Texture") {
-      p += content("Texture", getProp(obj, "Texture"));
-      p += `<token name="Face">${enumVal(getProp(obj, "Face"), FACES, 5)}</token>` + float("Transparency", 0);
-    } else if (classe === "SpecialMesh") {
-      p += content("MeshId", getProp(obj, "MeshId")) + content("TextureId", getProp(obj, "TextureId"));
-      p += vector3("Scale", tripla(getProp(obj, "Scale"), "XYZ", [1, 1, 1]));
-    } else if (classe === "PointLight" || classe === "SpotLight" || classe === "SurfaceLight") {
-      p += float("Brightness", 1) + float("Range", 16) + color3("Color", getProp(obj, "Color")) + bool("Enabled", true);
-    } else if (classe === "Sky") {
-      for (const t of ["SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp", "SunTextureId", "MoonTextureId"]) {
-        if (getProp(obj, t)) p += content(t, getProp(obj, t));
-      }
-      p += bool("CelestialBodiesShown", true) + `<int name="StarCount">${Math.round(num(getProp(obj, "StarCount"), 3000))}</int>`;
-      p += float("SunAngularSize", 21) + float("MoonAngularSize", 11);
-    } else if (classe === "Atmosphere") {
-      p += float("Density", 0.3) + float("Haze", 1.5) + float("Glare", 0.2) + float("Offset", 0.25);
-      p += color3("Color", getProp(obj, "Color")) + color3("Decay", getProp(obj, "Decay"));
-    } else if (["BloomEffect", "ColorCorrectionEffect", "SunRaysEffect", "DepthOfFieldEffect"].includes(classe)) {
-      p += bool("Enabled", true);
-      for (const n of ["Intensity", "Size", "Threshold"]) {
-        if (getProp(obj, n) !== undefined) p += float(n, 0);
-      }
-    } else if (classe === "UICorner") {
-      const raio = getProp(obj, "CornerRadius");
-      p += `<UDim name="CornerRadius"><S>${num(raio?.Scale)}</S><O>${Math.round(num(raio?.Offset ?? raio))}</O></UDim>`;
+      // valores que o Roblox precisa mesmo se não vierem
+      props.Anchored ??= true;
+      props.Size ??= [4, 1, 2];
+      props.CFrame ??= cframeDe(props.Position);
     }
-
-    return item(classe, p, getChildren(obj).map(serializar).join(""));
+    const p = `<string name="Name">${esc(getName(obj) || classe)}</string>` + converter(classe, props);
+    return item(classe, p, getChildren(obj).map(serializar).join(""), refs.get(String(obj.Id)));
   };
 
   // separa cada objeto no seu serviço (Workspace, Lighting, ServerScriptService...)
   const conteudo = Object.fromEntries(SERVICOS.map((s) => [s, []]));
+  const propsServico = {};
   const distribuir = (no, destino) => {
     if (Array.isArray(no)) return no.forEach((n) => distribuir(n, destino));
     if (!no || typeof no !== "object") return;
     const classe = getClassName(no);
     const servico = SERVICOS.includes(classe) ? classe
       : !classe && SERVICOS.includes(getName(no)) ? getName(no) : null;
-    if (servico) return distribuir(getChildren(no), servico);
+    if (servico) {
+      propsServico[servico] = lerProps(no);
+      return distribuir(getChildren(no), servico);
+    }
     if (classe) return conteudo[destino].push(no);
     for (const chave of Object.keys(no)) {
       const s = SERVICOS.find((x) => x.toLowerCase() === chave.toLowerCase());
@@ -239,10 +309,10 @@ function montarXml(mapData) {
 <Meta name="ExplicitAutoJoints">true</Meta>
 <External>null</External>
 <External>nil</External>
-${SERVICOS.map((s) => item(s, `<string name="Name">${s}</string>`, blocos[s])).join("\n")}
+${SERVICOS.map((s) => item(s, `<string name="Name">${s}</string>` + converter(s, propsServico[s] || {}), blocos[s])).join("\n")}
 </roblox>`;
 
-  return { xml, contagem, ignorados, total };
+  return { xml, contagem, ignorados, total, erros, naoConvertidas: Object.keys(naoConvertidas) };
 }
 
 // ============================================================
@@ -348,7 +418,7 @@ export default async function handler(req, res) {
 
     // teste:true SALVA (sem publicar) um mapa só com uma base. Use num place de teste.
     const teste = raw.teste === true;
-    const { xml, contagem, ignorados, total } = montarXml(
+    const { xml, contagem, ignorados, total, erros, naoConvertidas } = montarXml(
       teste ? [{ ClassName: "Part", Name: "Baseplate", Size: [64, 1, 64] }] : mapData
     );
 
@@ -380,6 +450,8 @@ export default async function handler(req, res) {
       lightCount: contagem.Lighting,
       contagem,
       ignorados,
+      naoConvertidas,
+      erros,
       xmlBytes: arquivo.byteLength,
       erroAssets
     };
