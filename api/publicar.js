@@ -1,3 +1,101 @@
+export const config = { maxDuration: 60 };
+
+const ROBLOX = "https://apis.roblox.com";
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const SERVICOS = [
+  "Workspace", "Lighting", "ReplicatedFirst", "ReplicatedStorage",
+  "ServerScriptService", "ServerStorage", "StarterGui", "StarterPack",
+  "StarterPlayer", "SoundService", "Teams"
+];
+
+const IGNORAR = new Set([
+  "Terrain","Camera","TouchTransmitter","Player","PlayerGui","Backpack",
+  "PlayerScripts","UnionOperation","NegateOperation","IntersectOperation",
+  "PartOperation","SurfaceAppearance","EditableImage","EditableMesh",
+  "WrapLayer","WrapTarget"
+]);
+
+const esc = (s) =>
+  s === null || s === undefined ? "" : String(s)
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\uFFFE\uFFFF]/g, "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+
+const num = (v, def = 0) => {
+  if (v === null || v === undefined || v === "") return def;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : def;
+};
+
+const getClassName = (o) => String(o?.ClassName || o?.className || o?.Classe || o?.classe || "");
+const getName = (o) => o?.Name || o?.name || o?.Nome || o?.nome || "";
+const getChildren = (o) => {
+  if (!o || typeof o !== "object") return [];
+  return [o.Children, o.Filhos, o.children].find(Array.isArray) || [];
+};
+const lerProps = (o) => {
+  if (!o || typeof o !== "object") return {};
+  const p = o.Props || o.Propriedades || o.props || o.properties;
+  if (p && typeof p === "object" && !Array.isArray(p)) return p;
+  const fora = ["ClassName","className","Classe","classe","Name","name","Nome","nome","Children","children","Filhos"];
+  const res = {};
+  for (const [k, v] of Object.entries(o)) if (!fora.includes(k)) res[k] = v;
+  return res;
+};
+
+// ============================================================
+// CONVERSOR UNIVERSAL
+// ============================================================
+const formatValue = (nome, v) => {
+  if (v === null || v === undefined) return "";
+  if (typeof v !== "object" || v.Tipo === undefined) {
+    if (typeof v === "boolean") return `<bool name="${nome}">${v}</bool>`;
+    if (typeof v === "string") return `<string name="${nome}">${esc(v)}</string>`;
+    if (typeof v === "number") return `<float name="${nome}">${num(v)}</float>`;
+    return "";
+  }
+  const t = v.Tipo;
+  const n = nome === "Size" ? "size" : (nome === "Shape" ? "shape" : nome);
+  if (t === "boolean") return `<bool name="${n}">${v.Valor === true}</bool>`;
+  if (t === "string") return `<string name="${n}">${esc(v.Valor)}</string>`;
+  if (t === "number") return `<float name="${n}">${num(v.Valor)}</float>`;
+  if (t === "EnumItem") return `<token name="${n}">${num(v.Valor)}</token>`;
+  if (t === "Vector2") return `<Vector2 name="${n}"><X>${num(v.X)}</X><Y>${num(v.Y)}</Y></Vector2>`;
+  if (t === "Vector3") return `<Vector3 name="${n}"><X>${num(v.X)}</X><Y>${num(v.Y)}</Y><Z>${num(v.Z)}</Z></Vector3>`;
+  if (t === "Color3") return `<Color3 name="${n}"><R>${num(v.R)}</R><G>${num(v.G)}</G><B>${num(v.B)}</B></Color3>`;
+  if (t === "BrickColor") return `<int name="${n}">${num(v.Number, 194)}</int>`;
+  if (t === "CFrame") {
+    const c = Array.isArray(v.Componentes) && v.Componentes.length >= 12
+      ? v.Componentes
+      : [0,0,0,1,0,0,0,1,0,0,0,1];
+    const tags = ["X","Y","Z","R00","R01","R02","R10","R11","R12","R20","R21","R22"];
+    return `<CoordinateFrame name="${n}">${tags.map((tag,i)=>`<${tag}>${num(c[i])}</${tag}>`).join("")}</CoordinateFrame>`;
+  }
+  if (t === "UDim") return `<UDim name="${n}"><S>${num(v.Scale)}</S><O>${Math.round(num(v.Offset))}</O></UDim>`;
+  if (t === "UDim2") return `<UDim2 name="${n}"><XS>${num(v.XScale)}</XS><XO>${Math.round(num(v.XOffset))}</XO><YS>${num(v.YScale)}</YS><YO>${Math.round(num(v.YOffset))}</YO></UDim2>`;
+  if (t === "NumberRange") return `<NumberRange name="${n}"><Min>${num(v.Min)}</Min><Max>${num(v.Max)}</Max></NumberRange>`;
+  if (t === "NumberSequence") {
+    const kps = (v.Keypoints || []).map(k => `<Keypoint><Time>${num(k.Time)}</Time><Value>${num(k.Value)}</Value></Keypoint>`).join("");
+    return `<NumberSequence name="${n}">${kps}</NumberSequence>`;
+  }
+  if (t === "ColorSequence") {
+    const kps = (v.Keypoints || []).map(k => `<Keypoint><Time>${num(k.Time)}</Time><Color><R>${num(k.R)}</R><G>${num(k.G)}</G><B>${num(k.B)}</B></Color></Keypoint>`).join("");
+    return `<ColorSequence name="${n}">${kps}</ColorSequence>`;
+  }
+  if (t === "Font") return `<Font name="${n}"><Family>${esc(v.Family)}</Family><Weight>${num(v.Weight)}</Weight><Style>${num(v.Style)}</Style></Font>`;
+  if (t === "Rect") return `<Rect2D name="${n}"><min><X>${num(v.MinX)}</X><Y>${num(v.MinY)}</Y></min><max><X>${num(v.MaxX)}</X><Y>${num(v.MaxY)}</Y></max></Rect2D>`;
+  if (t === "Content" || t === "ContentId") {
+    let s = String(v.Valor || v.Value || "");
+    if (/^\d+$/.test(s)) s = `rbxassetid://${s}`;
+    return `<Content name="${n}">${s ? `<url>${esc(s)}</url>` : "<null></null>"}</Content>`;
+  }
+  return "";
+};
+
+// ============================================================
+// MONTAGEM DO XML (com try/catch em cada item)
+// ============================================================
 function montarXml(mapData) {
   let refId = 0;
   const erros = [];
@@ -7,62 +105,71 @@ function montarXml(mapData) {
   const item = (classe, props, filhos = "") =>
     `<Item class="${classe}" referent="RBX${refId++}"><Properties>${props}</Properties>${filhos}</Item>`;
 
-  const lerProps = (o) => {
-    const p = o?.Props || o?.Propriedades || o?.props || o?.properties;
-    if (p && typeof p === "object") return p;
-    const fora = ["ClassName","className","Classe","classe","Name","name","Nome","nome","Children","children","Filhos"];
-    const res = {};
-    for (const [k, v] of Object.entries(o || {})) if (!fora.includes(k)) res[k] = v;
-    return res;
-  };
-
   const serializar = (obj) => {
     try {
       if (!obj || typeof obj !== "object" || Array.isArray(obj)) return "";
-      const classe = String(obj.ClassName || obj.className || obj.Classe || obj.classe || "");
+      const classe = getClassName(obj);
       if (!/^[A-Za-z][A-Za-z0-9]*$/.test(classe)) return "";
-      if (IGNORAR.has(classe)) { ignorados[classe] = (ignorados[classe] || 0) + 1; return ""; }
-
-      let p = `<string name="Name">${esc(obj.Name || obj.name || obj.Nome || obj.nome || classe)}</string>`;
-
-      for (const [nome, valor] of Object.entries(lerProps(obj))) {
-        const x = formatValue(nome, valor);
-        if (x) p += x;
-        else naoConvertidas[`${classe}.${nome}`] = true;
+      if (IGNORAR.has(classe)) {
+        ignorados[classe] = (ignorados[classe] || 0) + 1;
+        return "";
       }
-
-      const filhos = [obj.Children, obj.Filhos, obj.children].find(Array.isArray) || [];
-      return item(classe, p, filhos.map(serializar).filter(Boolean).join(""));
+      let p = `<string name="Name">${esc(getName(obj) || classe)}</string>`;
+      const props = lerProps(obj);
+      for (const [nome, valor] of Object.entries(props)) {
+        try {
+          const x = formatValue(nome, valor);
+          if (x) p += x;
+          else naoConvertidas[`${classe}.${nome}`] = true;
+        } catch (e) {
+          erros.push(`${classe}.${nome}: ${e.message}`);
+        }
+      }
+      const filhos = getChildren(obj).map(serializar).filter(Boolean).join("");
+      return item(classe, p, filhos);
     } catch (e) {
-      erros.push(`${obj?.ClassName || "?"}: ${e.message}`);
+      erros.push(`${getClassName(obj)}: ${e.message}`);
       return "";
     }
   };
 
-  // Aceita QUALQUER formato: { Workspace: { Filhos } }, { Workspace: [...] }, { Workspace: { Classe, Filhos } }, etc.
-  const SERVICOS_LISTA = [
-    "Workspace", "Lighting", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService",
-    "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "SoundService", "Teams"
-  ];
+  const conteudo = Object.fromEntries(SERVICOS.map((s) => [s, []]));
+  const propsServico = {};
+
+  const distribuir = (no, destino) => {
+    try {
+      if (Array.isArray(no)) return no.forEach((n) => distribuir(n, destino));
+      if (!no || typeof no !== "object") return;
+      const classe = getClassName(no);
+      const servico = SERVICOS.includes(classe) ? classe
+        : !classe && SERVICOS.includes(getName(no)) ? getName(no) : null;
+      if (servico) {
+        propsServico[servico] = lerProps(no);
+        return distribuir(getChildren(no), servico);
+      }
+      if (classe) return conteudo[destino].push(no);
+      for (const chave of Object.keys(no)) {
+        const s = SERVICOS.find((x) => x.toLowerCase() === chave.toLowerCase());
+        if (s) distribuir(no[chave], s);
+      }
+      distribuir(getChildren(no), destino);
+    } catch (e) {
+      erros.push(`distribuir: ${e.message}`);
+    }
+  };
+  distribuir(mapData, "Workspace");
+
   const blocos = {};
   const contagem = {};
-
-  for (const s of SERVICOS_LISTA) {
-    const no = mapData?.[s] || mapData?.[s.toLowerCase()];
-    let filhos = [];
-    if (Array.isArray(no)) filhos = no;
-    else if (no && typeof no === "object") {
-      filhos = [no.Children, no.Filhos, no.children].find(Array.isArray) || [];
-    }
-    blocos[s] = filhos.map(serializar).filter(Boolean).join("");
-    contagem[s] = filhos.length;
+  for (const s of SERVICOS) {
+    const itens = conteudo[s].map(serializar).filter(Boolean);
+    blocos[s] = itens.join("");
+    contagem[s] = itens.length;
   }
-
   const total = Object.values(contagem).reduce((a, b) => a + b, 0);
 
-  // Só cai no fallback se o Workspace realmente vier vazio
   if (!contagem.Workspace) {
-    blocos.Workspace = serializar({
+    blocos.Workspace += serializar({
       ClassName: "Part", Name: "Baseplate",
       Props: {
         Anchored: { Tipo: "boolean", Valor: true },
@@ -89,8 +196,164 @@ function montarXml(mapData) {
 <Meta name="ExplicitAutoJoints">true</Meta>
 <External>null</External>
 <External>nil</External>
-${SERVICOS_LISTA.map(s => item(s, `<string name="Name">${s}</string>`, blocos[s] || "")).join("\n")}
+${SERVICOS.map((s) => item(s, `<string name="Name">${s}</string>` + (propsServico[s] ? Object.entries(propsServico[s]).map(([k,v])=>formatValue(k,v)).join("") : ""), blocos[s] || "")).join("\n")}
 </roblox>`;
 
   return { xml, contagem, ignorados, total, erros, naoConvertidas: Object.keys(naoConvertidas) };
+}
+
+// ============================================================
+// ENVIO
+// ============================================================
+async function chamar(url, opcoes) {
+  const r = await fetch(url, opcoes);
+  const texto = await r.text();
+  let json = null;
+  try { json = JSON.parse(texto); } catch {}
+  return { ok: r.ok, status: r.status, texto: texto.slice(0, 500), json };
+}
+
+async function comRepeticao(fazer) {
+  let r;
+  for (let i = 1; i <= 3; i++) {
+    r = await fazer();
+    if (![500, 502, 503, 504].includes(r.status) || i === 3) break;
+    await esperar(1500 * i);
+  }
+  return r;
+}
+
+async function publicarAssets({ placeId, apiKey, arquivo, publicar }) {
+  const envio = await comRepeticao(() => {
+    const form = new FormData();
+    form.append("request", `{"assetId":${placeId},"assetType":"Place","published":${publicar}}`);
+    form.append("fileContent", new Blob([arquivo], { type: "application/xml" }), "place.rbxlx");
+    return chamar(`${ROBLOX}/assets/v1/assets/${placeId}`, {
+      method: "PATCH",
+      headers: { "x-api-key": apiKey },
+      body: form
+    });
+  });
+  if (!envio.ok) return { ...envio, aceito: false };
+  const operationId = String(envio.json?.path || envio.json?.operationId || "").split("/").pop();
+  let op = envio.json;
+  for (let i = 0; i < 12 && !op?.done && operationId; i++) {
+    await esperar(1500);
+    const r = await chamar(`${ROBLOX}/assets/v1/operations/${operationId}`, { headers: { "x-api-key": apiKey } });
+    if (r.ok) op = r.json;
+  }
+  if (op?.error) return { ok: false, aceito: true, status: 502, texto: `${op.error.code}: ${op.error.message}`, operationId };
+  return { ok: true, aceito: true, pendente: !op?.done, versao: op?.response?.revisionId, operationId };
+}
+
+async function publicarAntigo({ universeId, placeId, apiKey, arquivo, publicar }) {
+  const tipo = publicar ? "Published" : "Saved";
+  const r = await comRepeticao(() =>
+    chamar(`${ROBLOX}/universes/v1/${universeId}/places/${placeId}/versions?versionType=${tipo}`, {
+      method: "POST",
+      headers: { "x-api-key": apiKey, "Content-Type": "application/xml" },
+      body: arquivo
+    })
+  );
+  return { ...r, versao: r.json?.versionNumber };
+}
+
+// ============================================================
+// HANDLER (com try/catch em TODAS as etapas)
+// ============================================================
+export default async function handler(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-api-key");
+
+  if (req.method === "OPTIONS") return res.status(200).end();
+  if (req.method !== "POST") return res.status(405).json({ sucesso: false, erro: "Método não permitido" });
+
+  try {
+    let raw, mapData;
+    try {
+      raw = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+      mapData = raw?.dadosMapa || raw?.mapData || raw?.Servicos || raw;
+      if (typeof mapData === "string") mapData = JSON.parse(mapData);
+    } catch (e) {
+      return res.status(400).json({ sucesso: false, erro: `JSON inválido: ${e.message}` });
+    }
+    if (!raw || typeof raw !== "object") {
+      return res.status(400).json({ sucesso: false, erro: "Body vazio." });
+    }
+
+    const universeId = String(raw.universeId || raw.UniverseId || "").trim();
+    const placeId = String(raw.placeId || raw.PlaceId || "").trim();
+    const apiKey = String(raw.apiKey || raw.ApiKey || raw.apikey || req.headers?.["x-api-key"] || "").trim();
+    if (!/^\d+$/.test(universeId) || !/^\d+$/.test(placeId) || !apiKey) {
+      return res.status(400).json({ sucesso: false, erro: "IDs/API key obrigatórios." });
+    }
+
+    const teste = raw.teste === true;
+    let resultado;
+    try {
+      resultado = montarXml(teste ? [{ ClassName: "Part", Name: "Baseplate", Props: {} }] : mapData);
+    } catch (e) {
+      return res.status(500).json({
+        sucesso: false,
+        erro: `Erro no montarXml: ${e.message}`,
+        stack: (e.stack || "").split("\n").slice(0, 6)
+      });
+    }
+
+    const { xml, contagem, ignorados, total, erros, naoConvertidas } = resultado;
+    if (!total) {
+      return res.status(400).json({ sucesso: false, erro: "Nenhum objeto reconhecido no mapa.", _chaves: Object.keys(mapData || {}).slice(0, 30), ignorados });
+    }
+
+    const arquivo = Buffer.from(xml, "utf-8");
+    const dados = { universeId, placeId, apiKey, arquivo, publicar: !teste };
+
+    let r = await publicarAssets(dados);
+    let metodo = "assets";
+    let erroAssets, statusAssets;
+    if (!r.ok && !r.aceito) {
+      statusAssets = r.status;
+      erroAssets = `HTTP ${r.status}: ${r.texto}`;
+      r = await publicarAntigo(dados);
+      metodo = "antigo";
+    }
+
+    const info = {
+      metodo,
+      wsCount: contagem.Workspace,
+      lightCount: contagem.Lighting,
+      contagem,
+      ignorados,
+      naoConvertidas,
+      erros,
+      xmlBytes: arquivo.byteLength,
+      erroAssets
+    };
+
+    if (!r.ok) {
+      return res.status(502).json({
+        sucesso: false,
+        erro: `Roblox recusou (HTTP ${r.status}): ${r.texto}`,
+        ...info,
+        xmlPreview: xml.slice(0, 1500)
+      });
+    }
+
+    return res.status(200).json({
+      sucesso: true,
+      pendente: !!r.pendente,
+      mensagem: r.pendente ? "Enviado; processando." : (teste ? "Teste salvo." : "Mapa publicado com sucesso!"),
+      versao: r.versao,
+      operationId: r.operationId,
+      ...info
+    });
+  } catch (err) {
+    console.error("ERRO HANDLER:", err);
+    return res.status(500).json({
+      sucesso: false,
+      erro: `Erro no servidor: ${err.message}`,
+      stack: (err.stack || "").split("\n").slice(0, 6)
+    });
+  }
 }
