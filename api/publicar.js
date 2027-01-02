@@ -259,7 +259,6 @@ function montarXml(base, mapData) {
   const nosServico = new Map();
   let reconhecidos = 0;
 
-  // === CORREÇÃO PRINCIPAL: distribuir aceita array de serviços OU objeto ===
   const distribuir = (no, destino) => {
     if (Array.isArray(no)) return no.forEach((n) => distribuir(n, destino));
     if (!no || typeof no !== "object") return;
@@ -286,25 +285,37 @@ function montarXml(base, mapData) {
   };
   distribuir(mapData, "Workspace");
 
-  // Resto idêntico (fallback, referents, props, XML)
-  const padrao = (ClassName, Name, x, y, z, altura, cor) => ({
-    ClassName, Name,
-    Props: {
-      Anchored: true,
-      Size: { Tipo: "Vector3", X: x, Y: y, Z: z },
-      CFrame: { Tipo: "CFrame", Componentes: [0, altura, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1] },
-      Material: { Tipo: "EnumItem", Valor: 816 },
-      Color: { Tipo: "Color3", R: cor, G: cor, B: cor }
-    }
-  });
+  // SEM fallback fixo: só adiciona Baseplate/Spawn se o mapa NÃO tiver nenhum
   const ws = conteudo.get("Workspace");
   const temSpawn = (nos) => nos.some((n) => getClassName(n) === "SpawnLocation" || temSpawn(getChildren(n)));
-  if (!ws.length) ws.push(padrao("Part", "Baseplate", 512, 20, 512, -10, 0.39));
+  const temBaseplate = ws.some((n) => getName(n).toLowerCase() === "baseplate");
+  if (!ws.length) {
+    ws.push({
+      ClassName: "Part", Name: "Baseplate",
+      Props: {
+        Anchored: true,
+        Size: { Tipo: "Vector3", X: 512, Y: 20, Z: 512 },
+        CFrame: { Tipo: "CFrame", Componentes: [0, -10, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1] },
+        Material: { Tipo: "EnumItem", Valor: 816 },
+        Color: { Tipo: "Color3", R: 0.39, G: 0.39, B: 0.39 }
+      }
+    });
+  }
   if (!temSpawn(ws)) {
-    ws.push(padrao("SpawnLocation", "SpawnLocation", 12, 1, 12, 5, 0.64));
+    ws.push({
+      ClassName: "SpawnLocation", Name: "SpawnLocation",
+      Props: {
+        Anchored: true, CanCollide: true,
+        Size: { Tipo: "Vector3", X: 12, Y: 1, Z: 12 },
+        CFrame: { Tipo: "CFrame", Componentes: [0, 5, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1] },
+        Material: { Tipo: "EnumItem", Valor: 816 },
+        Color: { Tipo: "Color3", R: 0.64, G: 0.64, B: 0.64 }
+      }
+    });
     avisos.push("O mapa não tinha SpawnLocation, então criei um.");
   }
 
+  // Contador e referents
   let contador = 0;
   const referentes = new Map();
   const refServico = new Map();
@@ -352,224 +363,4 @@ function montarXml(base, mapData) {
       if (usados.has(nomeXml)) continue;
       try {
         let x = null;
-        if (valor.Tipo === "Ref" || r?.tipo?.Value === "Ref") {
-          const alvo = porId.get(String(valor.Id));
-          if (!alvo) continue;
-          x = `<Ref name="${nomeXml}">${alvo}</Ref>`;
-        } else {
-          const tipo = nomeXml === "Color3uint8" ? { Value: "Color3uint8" } : r?.tipo ?? inferirTipo(valor);
-          if (tipo) x = formatar(base, nomeXml, tipo, valor);
-        }
-        if (x) { xml += x; usados.add(nomeXml); }
-        else naoConvertidas.add(`${classe}.${nome}`);
-      } catch (e) {
-        erros.push(`${classe}.${nome}: ${e.message}`);
-      }
-    }
-    return xml;
-  };
-
-  const extras = (no) => {
-    let x = "";
-    if (Array.isArray(no?.Tags) && no.Tags.length) {
-      x += `<BinaryString name="Tags">${Buffer.from(no.Tags.join("\0")).toString("base64")}</BinaryString>`;
-    }
-    const attrs = codificarAtributos(no?.Atributos);
-    if (attrs) x += `<BinaryString name="AttributesSerialize">${attrs}</BinaryString>`;
-    return x;
-  };
-
-  let scriptsSemCodigo = 0;
-  const serializar = (no) => {
-    try {
-      const ref = referentes.get(no);
-      if (!ref) return "";
-      const classe = getClassName(no);
-      const props = lerProps(no);
-      if (ehA(base, classe, "LuaSourceContainer") && !props.Source) scriptsSemCodigo++;
-      const p = `<string name="Name">${esc(getName(no) || classe)}</string>${propriedades(classe, props)}${extras(no)}`;
-      const filhos = getChildren(no).map(serializar).join("");
-      return `<Item class="${classe}" referent="${ref}"><Properties>${p}</Properties>${filhos}</Item>`;
-    } catch (e) {
-      erros.push(`${getClassName(no)}: ${e.message}`);
-      return "";
-    }
-  };
-
-  const contagem = {};
-  const blocos = [...conteudo].map(([s, nos]) => {
-    const itens = nos.map(serializar).filter(Boolean);
-    contagem[s] = itens.length;
-    const no = nosServico.get(s);
-    const p = `<string name="Name">${s}</string>${no ? propriedades(s, lerProps(no)) + extras(no) : ""}`;
-    return `<Item class="${s}" referent="${refServico.get(s)}"><Properties>${p}</Properties>${itens.join("")}</Item>`;
-  });
-
-  if (scriptsSemCodigo) avisos.push(`${scriptsSemCodigo} script(s) foram sem código.`);
-  const unions = ["UnionOperation", "NegateOperation", "IntersectOperation", "PartOperation"]
-    .reduce((t, c) => t + (ignorados[c] || 0), 0);
-  if (unions) avisos.push(`${unions} union(s) ficaram de fora.`);
-
-  const xml = `<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
-<Meta name="ExplicitAutoJoints">true</Meta>
-<External>null</External>
-<External>nil</External>
-${blocos.join("\n")}
-</roblox>`;
-
-  return { xml, contagem, ignorados, erros, avisos, naoConvertidas: [...naoConvertidas], reconhecidos };
-}
-
-async function chamar(url, opcoes) {
-  const r = await fetch(url, opcoes);
-  const texto = await r.text();
-  let json = null;
-  try { json = JSON.parse(texto); } catch {}
-  return { ok: r.ok, status: r.status, texto: texto.slice(0, 500), json };
-}
-
-async function comRepeticao(fazer) {
-  let r;
-  for (let i = 1; i <= 3; i++) {
-    r = await fazer();
-    if (![500, 502, 503, 504].includes(r.status) || i === 3) break;
-    await esperar(1500 * i);
-  }
-  return r;
-}
-
-async function publicarAssets({ placeId, apiKey, arquivo, publicar }) {
-  const envio = await comRepeticao(() => {
-    const form = new FormData();
-    form.append("request", `{"assetId":${placeId},"assetType":"Place","published":${publicar}}`);
-    form.append("fileContent", new Blob([arquivo], { type: "application/xml" }), "place.rbxlx");
-    return chamar(`${ROBLOX}/assets/v1/assets/${placeId}`, {
-      method: "PATCH",
-      headers: { "x-api-key": apiKey },
-      body: form
-    });
-  });
-  if (!envio.ok) return { ...envio, aceito: false };
-  const operationId = String(envio.json?.path || envio.json?.operationId || "").split("/").pop();
-  let op = envio.json;
-  for (let i = 0; i < 12 && !op?.done && operationId; i++) {
-    await esperar(1500);
-    const r = await chamar(`${ROBLOX}/assets/v1/operations/${operationId}`, { headers: { "x-api-key": apiKey } });
-    if (r.ok) op = r.json;
-  }
-  if (op?.error) return { ok: false, aceito: true, status: 502, texto: `${op.error.code}: ${op.error.message}`, operationId };
-  return { ok: true, aceito: true, pendente: !op?.done, versao: op?.response?.revisionId, operationId };
-}
-
-async function publicarAntigo({ universeId, placeId, apiKey, arquivo, publicar }) {
-  const tipo = publicar ? "Published" : "Saved";
-  const r = await comRepeticao(() =>
-    chamar(`${ROBLOX}/universes/v1/${universeId}/places/${placeId}/versions?versionType=${tipo}`, {
-      method: "POST",
-      headers: { "x-api-key": apiKey, "Content-Type": "application/xml" },
-      body: arquivo
-    })
-  );
-  return { ...r, versao: r.json?.versionNumber };
-}
-
-export default async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-api-key");
-
-  if (req.method === "OPTIONS") return res.status(200).end();
-  if (req.method !== "POST") return res.status(405).json({ sucesso: false, erro: "Método não permitido" });
-
-  try {
-    let raw, mapData;
-    try {
-      raw = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
-      mapData = raw?.dadosMapa || raw?.mapData || raw?.Servicos || raw;
-      if (typeof mapData === "string") mapData = JSON.parse(mapData);
-    } catch (e) {
-      return res.status(400).json({ sucesso: false, erro: `JSON inválido: ${e.message}` });
-    }
-    if (!raw || typeof raw !== "object") {
-      return res.status(400).json({ sucesso: false, erro: "Body vazio." });
-    }
-
-    const universeId = String(raw.universeId || raw.UniverseId || "").trim();
-    const placeId = String(raw.placeId || raw.PlaceId || "").trim();
-    const apiKey = String(raw.apiKey || raw.ApiKey || raw.apikey || req.headers?.["x-api-key"] || "").trim();
-    if (!/^\d+$/.test(universeId) || !/^\d+$/.test(placeId) || !apiKey) {
-      return res.status(400).json({ sucesso: false, erro: "IDs/API key obrigatórios." });
-    }
-
-    let base;
-    try {
-      base = await carregarBase();
-    } catch (e) {
-      return res.status(500).json({ sucesso: false, erro: `Não consegui baixar a base: ${e.message}` });
-    }
-
-    const teste = raw.teste === true;
-    let resultado;
-    try {
-      resultado = montarXml(base, teste ? [] : mapData);
-    } catch (e) {
-      return res.status(500).json({
-        sucesso: false,
-        erro: `Erro no montarXml: ${e.message}`,
-        stack: (e.stack || "").split("\n").slice(0, 6)
-      });
-    }
-
-    const { xml, contagem, ignorados, erros, avisos, naoConvertidas, reconhecidos } = resultado;
-    if (!teste && !reconhecidos) {
-      return res.status(400).json({
-        sucesso: false,
-        erro: "Nenhum objeto reconhecido no mapa.",
-        _tipoMapData: Array.isArray(mapData) ? "array" : typeof mapData,
-        _chaves: Object.keys(mapData || {}).slice(0, 30),
-        ignorados
-      });
-    }
-
-    const arquivo = Buffer.from(xml, "utf-8");
-    const dados = { universeId, placeId, apiKey, arquivo, publicar: !teste };
-
-    let r = await publicarAssets(dados);
-    let metodo = "assets";
-    let erroAssets;
-    if (!r.ok && !r.aceito) {
-      erroAssets = `HTTP ${r.status}: ${r.texto}`;
-      r = await publicarAntigo(dados);
-      metodo = "antigo";
-    }
-
-    const info = {
-      metodo, wsCount: contagem.Workspace, lightCount: contagem.Lighting,
-      contagem, ignorados, naoConvertidas, erros, avisos,
-      xmlBytes: arquivo.byteLength, erroAssets
-    };
-
-    if (!r.ok) {
-      return res.status(502).json({
-        sucesso: false,
-        erro: `Roblox recusou (HTTP ${r.status}): ${r.texto}`,
-        ...info,
-        xmlPreview: xml.slice(0, 1500)
-      });
-    }
-
-    return res.status(200).json({
-      sucesso: true,
-      pendente: !!r.pendente,
-      mensagem: r.pendente ? "Enviado; processando." : (teste ? "Teste salvo." : "Mapa publicado com sucesso!"),
-      versao: r.versao, operationId: r.operationId,
-      ...info
-    });
-  } catch (err) {
-    return res.status(500).json({
-      sucesso: false,
-      erro: `Erro no servidor: ${err.message}`,
-      stack: (err.stack || "").split("\n").slice(0, 6)
-    });
-  }
-}
+        if (valor.Tipo === "
