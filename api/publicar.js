@@ -1,6 +1,7 @@
 export const config = { maxDuration: 60 };
 
 const ROBLOX = "https://apis.roblox.com";
+const BASE_URL = "https://raw.githubusercontent.com/rojo-rbx/rbx-dom/master/rbx_dom_lua/src/database.json";
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const SERVICOS = [
@@ -10,23 +11,25 @@ const SERVICOS = [
 ];
 
 const IGNORAR = new Set([
-  "Terrain","Camera","TouchTransmitter","Player","PlayerGui","Backpack",
-  "PlayerScripts","UnionOperation","NegateOperation","IntersectOperation",
-  "PartOperation","SurfaceAppearance","EditableImage","EditableMesh",
-  "WrapLayer","WrapTarget"
+  "Terrain", "Camera", "TouchTransmitter", "Player", "PlayerGui", "Backpack",
+  "PlayerScripts", "UnionOperation", "NegateOperation", "IntersectOperation",
+  "PartOperation", "EditableImage", "EditableMesh", "WrapLayer", "WrapTarget"
 ]);
 
-const esc = (s) =>
-  s === null || s === undefined ? "" : String(s)
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\uFFFE\uFFFF]/g, "")
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+const limpar = (s) => String(s ?? "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\uFFFE\uFFFF]/g, "");
+const esc = (s) => limpar(s)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
-const num = (v, def = 0) => {
-  if (v === null || v === undefined || v === "") return def;
+const ESPECIAIS = { INF: Infinity, "-INF": -Infinity, NAN: NaN };
+const lerNum = (v) => {
+  if (typeof v === "number") return v;
+  if (typeof v !== "string" || v.trim() === "") return undefined;
+  if (Object.hasOwn(ESPECIAIS, v)) return ESPECIAIS[v];
   const n = Number(v);
-  return Number.isFinite(n) ? n : def;
+  return Number.isNaN(n) ? undefined : n;
 };
+const fx = (n) => (Number.isFinite(n) ? String(n) : n > 0 ? "INF" : n < 0 ? "-INF" : "NAN");
 
 const getClassName = (o) => String(o?.ClassName || o?.className || o?.Classe || o?.classe || "");
 const getName = (o) => o?.Name || o?.name || o?.Nome || o?.nome || "";
@@ -37,174 +40,381 @@ const getChildren = (o) => {
 const lerProps = (o) => {
   if (!o || typeof o !== "object") return {};
   const p = o.Props || o.Propriedades || o.props || o.properties;
-  if (p && typeof p === "object" && !Array.isArray(p)) return p;
-  const fora = ["ClassName","className","Classe","classe","Name","name","Nome","nome","Children","children","Filhos"];
-  const res = {};
-  for (const [k, v] of Object.entries(o)) if (!fora.includes(k)) res[k] = v;
-  return res;
+  if (p && typeof p === "object") return Array.isArray(p) ? {} : p;
+  const fora = ["ClassName","className","Classe","classe","Name","name","Nome","nome","Children","children","Filhos","Id","Atributos","Tags"];
+  return Object.fromEntries(Object.entries(o).filter(([k]) => !fora.includes(k)));
 };
 
-// ============================================================
-// CONVERSOR UNIVERSAL
-// ============================================================
-const formatValue = (nome, v) => {
-  if (v === null || v === undefined) return "";
-  if (typeof v !== "object" || v.Tipo === undefined) {
-    if (typeof v === "boolean") return `<bool name="${nome}">${v}</bool>`;
-    if (typeof v === "string") return `<string name="${nome}">${esc(v)}</string>`;
-    if (typeof v === "number") return `<float name="${nome}">${num(v)}</float>`;
-    return "";
+let basePromise = null;
+function carregarBase() {
+  basePromise ||= fetch(BASE_URL)
+    .then(async (r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const b = await r.json();
+      if (!b?.Classes) throw new Error("formato inesperado");
+      return b;
+    })
+    .catch((e) => { basePromise = null; throw e; });
+  return basePromise;
+}
+
+function acharProp(base, classe, nome) {
+  for (let c = classe; c; c = base.Classes[c]?.Superclass) {
+    const props = base.Classes[c]?.Properties;
+    if (props && Object.hasOwn(props, nome)) return props[nome];
   }
-  const t = v.Tipo;
-  const n = nome === "Size" ? "size" : (nome === "Shape" ? "shape" : nome);
-  if (t === "boolean") return `<bool name="${n}">${v.Valor === true}</bool>`;
-  if (t === "string") return `<string name="${n}">${esc(v.Valor)}</string>`;
-  if (t === "number") return `<float name="${n}">${num(v.Valor)}</float>`;
-  if (t === "EnumItem") return `<token name="${n}">${num(v.Valor)}</token>`;
-  if (t === "Vector2") return `<Vector2 name="${n}"><X>${num(v.X)}</X><Y>${num(v.Y)}</Y></Vector2>`;
-  if (t === "Vector3") return `<Vector3 name="${n}"><X>${num(v.X)}</X><Y>${num(v.Y)}</Y><Z>${num(v.Z)}</Z></Vector3>`;
-  if (t === "Color3") return `<Color3 name="${n}"><R>${num(v.R)}</R><G>${num(v.G)}</G><B>${num(v.B)}</B></Color3>`;
-  if (t === "BrickColor") return `<int name="${n}">${num(v.Number, 194)}</int>`;
-  if (t === "CFrame") {
-    const c = Array.isArray(v.Componentes) && v.Componentes.length >= 12
-      ? v.Componentes
-      : [0,0,0,1,0,0,0,1,0,0,0,1];
-    const tags = ["X","Y","Z","R00","R01","R02","R10","R11","R12","R20","R21","R22"];
-    return `<CoordinateFrame name="${n}">${tags.map((tag,i)=>`<${tag}>${num(c[i])}</${tag}>`).join("")}</CoordinateFrame>`;
+  return null;
+}
+
+function ehA(base, classe, pai) {
+  for (let c = classe; c; c = base.Classes[c]?.Superclass) if (c === pai) return true;
+  return false;
+}
+
+function resolver(base, classe, nome) {
+  let p = acharProp(base, classe, nome);
+  if (!p) return undefined;
+  const apelido = !!p.Kind?.Alias;
+  if (apelido) p = acharProp(base, classe, p.Kind.Alias.AliasFor);
+  const s = p?.Kind?.Canonical?.Serialization;
+  if (!s || s === "DoesNotSerialize") return null;
+  if (s.SerializesAs) {
+    const nomeXml = s.SerializesAs;
+    return { apelido, nomeXml, tipo: acharProp(base, classe, nomeXml)?.DataType ?? p.DataType };
   }
-  if (t === "UDim") return `<UDim name="${n}"><S>${num(v.Scale)}</S><O>${Math.round(num(v.Offset))}</O></UDim>`;
-  if (t === "UDim2") return `<UDim2 name="${n}"><XS>${num(v.XScale)}</XS><XO>${Math.round(num(v.XOffset))}</XO><YS>${num(v.YScale)}</YS><YO>${Math.round(num(v.YOffset))}</YO></UDim2>`;
-  if (t === "NumberRange") return `<NumberRange name="${n}"><Min>${num(v.Min)}</Min><Max>${num(v.Max)}</Max></NumberRange>`;
-  if (t === "NumberSequence") {
-    const kps = (v.Keypoints || []).map(k => `<Keypoint><Time>${num(k.Time)}</Time><Value>${num(k.Value)}</Value></Keypoint>`).join("");
-    return `<NumberSequence name="${n}">${kps}</NumberSequence>`;
-  }
-  if (t === "ColorSequence") {
-    const kps = (v.Keypoints || []).map(k => `<Keypoint><Time>${num(k.Time)}</Time><Color><R>${num(k.R)}</R><G>${num(k.G)}</G><B>${num(k.B)}</B></Color></Keypoint>`).join("");
-    return `<ColorSequence name="${n}">${kps}</ColorSequence>`;
-  }
-  if (t === "Font") return `<Font name="${n}"><Family>${esc(v.Family)}</Family><Weight>${num(v.Weight)}</Weight><Style>${num(v.Style)}</Style></Font>`;
-  if (t === "Rect") return `<Rect2D name="${n}"><min><X>${num(v.MinX)}</X><Y>${num(v.MinY)}</Y></min><max><X>${num(v.MaxX)}</X><Y>${num(v.MaxY)}</Y></max></Rect2D>`;
-  if (t === "Content" || t === "ContentId") {
-    let s = String(v.Valor || v.Value || "");
-    if (/^\d+$/.test(s)) s = `rbxassetid://${s}`;
-    return `<Content name="${n}">${s ? `<url>${esc(s)}</url>` : "<null></null>"}</Content>`;
-  }
-  return "";
+  return { apelido, nomeXml: p.Name, tipo: p.DataType, migraPara: s.Migrate?.To };
+}
+
+function valorEnum(base, nomeEnum, v) {
+  if (typeof v === "number") return v;
+  if (typeof v !== "string") return undefined;
+  if (/^\d+$/.test(v)) return Number(v);
+  const e = base.Enums?.[nomeEnum];
+  return (e?.items ?? e?.Items)?.[v.split(".").pop()];
+}
+
+const campos = (o, tags, chaves = tags) => {
+  const k = chaves.split(" ");
+  const partes = tags.split(" ").map((t, i) => {
+    let n = lerNum(o?.[k[i]]);
+    if (n === undefined) return null;
+    if (t === "O" || t === "XO" || t === "YO") n = Math.round(n);
+    return `<${t}>${fx(n)}</${t}>`;
+  });
+  return partes.includes(null) ? null : partes.join("");
 };
 
-// ============================================================
-// MONTAGEM DO XML (com try/catch em cada item)
-// ============================================================
-function montarXml(mapData) {
-  let refId = 0;
+const cframe = (o) => {
+  const c = o?.Componentes;
+  if (!Array.isArray(c) || c.length < 12) return null;
+  const tags = "X Y Z R00 R01 R02 R10 R11 R12 R20 R21 R22";
+  return campos(Object.fromEntries(tags.split(" ").map((t, i) => [t, c[i]])), tags);
+};
+
+const lista = (nums) => (nums.some((n) => lerNum(n) === undefined) ? null : nums.map((n) => fx(lerNum(n))).join(" ") + " ");
+
+function formatar(base, nome, tipo, v) {
+  const o = v !== null && typeof v === "object" ? v : null;
+  const bruto = o ? o.Valor ?? o.Value : v;
+  const tag = (t, corpo) => (corpo === null || corpo === undefined ? null : `<${t} name="${nome}">${corpo}</${t}>`);
+
+  if (tipo.Enum !== undefined) {
+    return tag("token", valorEnum(base, tipo.Enum, o ? o.Valor ?? o.Value ?? o.Name ?? o.Nome : v));
+  }
+
+  switch (tipo.Value) {
+    case "Bool":
+      return typeof bruto === "boolean" ? tag("bool", bruto) : null;
+    case "String":
+      if (typeof bruto !== "string" && typeof bruto !== "number") return null;
+      if (nome === "Source") return tag("ProtectedString", `<![CDATA[${limpar(bruto).replace(/]]>/g, "]]]]><![CDATA[>")}]]>`);
+      return tag("string", esc(bruto));
+    case "Int32":
+    case "Int64": {
+      const n = lerNum(bruto);
+      return Number.isFinite(n) ? tag(tipo.Value === "Int32" ? "int" : "int64", Math.round(n)) : null;
+    }
+    case "Float32":
+    case "Float64": {
+      const n = lerNum(bruto);
+      return n === undefined ? null : tag(tipo.Value === "Float32" ? "float" : "double", fx(n));
+    }
+    case "Content":
+    case "ContentId": {
+      if (typeof bruto !== "string") return null;
+      const url = /^\d+$/.test(bruto) ? `rbxassetid://${bruto}` : bruto;
+      const filho = nome.endsWith("Content") ? "uri" : "url";
+      return tag("Content", url ? `<${filho}>${esc(url)}</${filho}>` : "<null></null>");
+    }
+    case "BinaryString":
+      return typeof bruto === "string" ? tag("BinaryString", esc(bruto)) : null;
+    case "Vector2": return tag("Vector2", campos(o, "X Y"));
+    case "Vector2int16": return tag("Vector2int16", campos(o, "X Y"));
+    case "Vector3": return tag("Vector3", campos(o, "X Y Z"));
+    case "Vector3int16": return tag("Vector3int16", campos(o, "X Y Z"));
+    case "CFrame": return tag("CoordinateFrame", cframe(o));
+    case "OptionalCFrame": {
+      const c = cframe(o);
+      return c === null ? null : tag("OptionalCoordinateFrame", `<CFrame>${c}</CFrame>`);
+    }
+    case "Color3": return tag("Color3", campos(o, "R G B"));
+    case "Color3uint8": {
+      const rgb = ["R", "G", "B"].map((k) => lerNum(o?.[k]));
+      if (!rgb.every(Number.isFinite)) return null;
+      const [r, g, b] = rgb.map((n) => Math.round(Math.min(1, Math.max(0, n)) * 255));
+      return tag("Color3uint8", ((0xff << 24) | (r << 16) | (g << 8) | b) >>> 0);
+    }
+    case "BrickColor": return tag("int", lerNum(o?.Number ?? bruto));
+    case "UDim": return tag("UDim", campos(o, "S O", "Scale Offset"));
+    case "UDim2": return tag("UDim2", campos(o, "XS XO YS YO", "XScale XOffset YScale YOffset"));
+    case "NumberRange": return tag("NumberRange", o ? lista([o.Min, o.Max]) : null);
+    case "NumberSequence":
+      return tag("NumberSequence", o?.Keypoints ? lista(o.Keypoints.flatMap((k) => [k.Time, k.Value, k.Envelope ?? 0])) : null);
+    case "ColorSequence":
+      return tag("ColorSequence", o?.Keypoints ? lista(o.Keypoints.flatMap((k) => [k.Time, k.R, k.G, k.B, 0])) : null);
+    case "Rect": {
+      const min = campos(o, "X Y", "MinX MinY");
+      const max = campos(o, "X Y", "MaxX MaxY");
+      return min && max ? tag("Rect2D", `<min>${min}</min><max>${max}</max>`) : null;
+    }
+    case "Ray": {
+      const origem = campos(o?.Origin, "X Y Z");
+      const direcao = campos(o?.Direction, "X Y Z");
+      return origem && direcao ? tag("Ray", `<origin>${origem}</origin><direction>${direcao}</direction>`) : null;
+    }
+    case "PhysicalProperties": {
+      const c = campos(o, "Density Friction Elasticity FrictionWeight ElasticityWeight");
+      const a = campos(o, "AcousticAbsorption") ?? "";
+      return c === null ? null : tag("PhysicalProperties", `<CustomPhysics>true</CustomPhysics>${c}${a}`);
+    }
+    case "Font": {
+      if (!o?.Family) return null;
+      const pesos = base.Enums?.FontWeight?.items ?? base.Enums?.FontWeight?.Items;
+      const peso = lerNum(o.Weight) ?? pesos?.[o.Weight] ?? 400;
+      const estilo = Number(o.Style) === 1 || /italic/i.test(o.Style) ? "Italic" : "Normal";
+      return tag("Font", `<Family><url>${esc(o.Family)}</url></Family><Weight>${peso}</Weight><Style>${estilo}</Style>`);
+    }
+    case "Faces": return lerNum(bruto) === undefined ? null : tag("Faces", `<faces>${lerNum(bruto)}</faces>`);
+    case "Axes": return lerNum(bruto) === undefined ? null : tag("Axes", `<axes>${lerNum(bruto)}</axes>`);
+    default: return null;
+  }
+}
+
+function inferirTipo(v) {
+  const simples = { boolean: "Bool", string: "String", number: "Float32" };
+  if (typeof v !== "object") return { Value: simples[typeof v] };
+  if (v?.Tipo === "EnumItem") return { Enum: v.Enum ?? "" };
+  return v?.Tipo ? { Value: simples[v.Tipo] ?? v.Tipo } : null;
+}
+
+function codificarAtributos(atributos) {
+  if (!atributos || typeof atributos !== "object" || Array.isArray(atributos)) return "";
+  const buf = (tam, fn) => { const b = Buffer.alloc(tam); fn(b); return b; };
+  const u8 = (x) => Buffer.from([x & 255]);
+  const u16 = (x) => buf(2, (b) => b.writeUInt16LE(x));
+  const u32 = (x) => buf(4, (b) => b.writeUInt32LE(x >>> 0));
+  const i32 = (x) => buf(4, (b) => b.writeInt32LE(Math.round(lerNum(x) ?? 0)));
+  const f32 = (x) => buf(4, (b) => b.writeFloatLE(lerNum(x) ?? 0));
+  const f64 = (x) => buf(8, (b) => b.writeDoubleLE(lerNum(x) ?? 0));
+  const str = (s) => { const b = Buffer.from(String(s ?? ""), "utf8"); return Buffer.concat([u32(b.length), b]); };
+
+  const valor = (v) => {
+    if (typeof v === "string") return [u8(0x02), str(v)];
+    if (typeof v === "boolean") return [u8(0x03), u8(v ? 1 : 0)];
+    if (typeof v === "number") return [u8(0x06), f64(v)];
+    switch (v?.Tipo) {
+      case "number": return [u8(0x06), f64(v.Valor)];
+      case "UDim": return [u8(0x09), f32(v.Scale), i32(v.Offset)];
+      case "UDim2": return [u8(0x0a), f32(v.XScale), i32(v.XOffset), f32(v.YScale), i32(v.YOffset)];
+      case "BrickColor": return [u8(0x0e), u32(v.Number)];
+      case "Color3": return [u8(0x0f), f32(v.R), f32(v.G), f32(v.B)];
+      case "Vector2": return [u8(0x10), f32(v.X), f32(v.Y)];
+      case "Vector3": return [u8(0x11), f32(v.X), f32(v.Y), f32(v.Z)];
+      case "CFrame": return [u8(0x14), ...v.Componentes.slice(0, 3).map(f32), u8(0), ...v.Componentes.slice(3, 12).map(f32)];
+      case "EnumItem": return [u8(0x15), str(v.Enum), u32(v.Valor)];
+      case "NumberSequence": return [u8(0x17), u32(v.Keypoints.length), ...v.Keypoints.flatMap((k) => [f32(k.Envelope), f32(k.Time), f32(k.Value)])];
+      case "ColorSequence": return [u8(0x19), u32(v.Keypoints.length), ...v.Keypoints.flatMap((k) => [f32(0), f32(k.Time), f32(k.R), f32(k.G), f32(k.B)])];
+      case "NumberRange": return [u8(0x1b), f32(v.Min), f32(v.Max)];
+      case "Rect": return [u8(0x1c), f32(v.MinX), f32(v.MinY), f32(v.MaxX), f32(v.MaxY)];
+      case "Font": return [u8(0x21), u16(v.Weight), u8(v.Style), str(v.Family), str("")];
+      default: return null;
+    }
+  };
+
+  const partes = [];
+  let total = 0;
+  for (const [nome, v] of Object.entries(atributos)) {
+    const corpo = valor(v);
+    if (corpo) { partes.push(str(nome), ...corpo); total++; }
+  }
+  return total ? Buffer.concat([u32(total), ...partes]).toString("base64") : "";
+}
+
+function montarXml(base, mapData) {
   const erros = [];
+  const avisos = [];
   const ignorados = {};
-  const naoConvertidas = {};
+  const naoConvertidas = new Set();
+  const conteudo = new Map(SERVICOS.map((s) => [s, []]));
+  const nosServico = new Map();
+  let reconhecidos = 0;
 
-  const item = (classe, props, filhos = "") =>
-    `<Item class="${classe}" referent="RBX${refId++}"><Properties>${props}</Properties>${filhos}</Item>`;
+  const ehServico = (c) => conteudo.has(c) || !!base.Classes[c]?.Tags?.includes("Service");
+  const doServico = (s) => conteudo.get(s) ?? conteudo.set(s, []).get(s);
 
-  const serializar = (obj) => {
-    try {
-      if (!obj || typeof obj !== "object" || Array.isArray(obj)) return "";
-      const classe = getClassName(obj);
-      if (!/^[A-Za-z][A-Za-z0-9]*$/.test(classe)) return "";
-      if (IGNORAR.has(classe)) {
-        ignorados[classe] = (ignorados[classe] || 0) + 1;
-        return "";
+  const distribuir = (no, destino) => {
+    if (Array.isArray(no)) return no.forEach((n) => distribuir(n, destino));
+    if (!no || typeof no !== "object") return;
+    const classe = getClassName(no);
+    const servico = ehServico(classe) ? classe : !classe && conteudo.has(getName(no)) ? getName(no) : null;
+    if (servico) {
+      reconhecidos++;
+      doServico(servico);
+      nosServico.set(servico, no);
+      return distribuir(getChildren(no), servico);
+    }
+    if (classe) { reconhecidos++; return doServico(destino).push(no); }
+    for (const chave of Object.keys(no)) {
+      const s = [...conteudo.keys()].find((x) => x.toLowerCase() === chave.toLowerCase());
+      if (s) distribuir(no[chave], s);
+    }
+    distribuir(getChildren(no), destino);
+  };
+  distribuir(mapData, "Workspace");
+
+  const padrao = (ClassName, Name, x, y, z, altura, cor) => ({
+    ClassName, Name,
+    Props: {
+      Anchored: true,
+      Size: { Tipo: "Vector3", X: x, Y: y, Z: z },
+      CFrame: { Tipo: "CFrame", Componentes: [0, altura, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1] },
+      Material: { Tipo: "EnumItem", Valor: 816 },
+      Color: { Tipo: "Color3", R: cor, G: cor, B: cor }
+    }
+  });
+  const ws = conteudo.get("Workspace");
+  const temSpawn = (nos) => nos.some((n) => getClassName(n) === "SpawnLocation" || temSpawn(getChildren(n)));
+  if (!ws.length) ws.push(padrao("Part", "Baseplate", 512, 20, 512, -10, 0.39));
+  if (!temSpawn(ws)) {
+    ws.push(padrao("SpawnLocation", "SpawnLocation", 12, 1, 12, 5, 0.64));
+    avisos.push("O mapa não tinha SpawnLocation, então criei um.");
+  }
+
+  let contador = 0;
+  const referentes = new Map();
+  const refServico = new Map();
+  const porId = new Map();
+  const marcarId = (no, ref) => { if (no?.Id !== undefined) porId.set(String(no.Id), ref); };
+  for (const s of conteudo.keys()) {
+    refServico.set(s, `RBX${contador++}`);
+    marcarId(nosServico.get(s), refServico.get(s));
+  }
+  const registrar = (no) => {
+    const classe = getClassName(no);
+    if (IGNORAR.has(classe)) { ignorados[classe] = (ignorados[classe] || 0) + 1; return; }
+    if (!/^[A-Za-z]\w*$/.test(classe)) return;
+    referentes.set(no, `RBX${contador++}`);
+    marcarId(no, referentes.get(no));
+    getChildren(no).forEach(registrar);
+  };
+  conteudo.forEach((nos) => nos.forEach(registrar));
+
+  const propriedades = (classe, originais) => {
+    let props = originais;
+    const pos = props.Position;
+    if (!props.CFrame && pos?.X !== undefined && ehA(base, classe, "BasePart")) {
+      props = { ...props, CFrame: { Tipo: "CFrame", Componentes: [pos.X, pos.Y, pos.Z, 1, 0, 0, 0, 1, 0, 0, 0, 1] } };
+    }
+    const entradas = Object.entries(props)
+      .map(([nome, valor]) => ({ nome, valor, r: resolver(base, classe, nome) }))
+      .sort((a, b) => Number(!!a.r?.apelido) - Number(!!b.r?.apelido));
+
+    const usados = new Set(["Name"]);
+    let xml = "";
+    for (const { nome, valor, r } of entradas) {
+      if (valor === null || valor === undefined || !/^\w+$/.test(nome)) continue;
+      if (nome === "Name" || nome === "ClassName" || nome === "Parent") continue;
+      if (nome === "Enabled" && "Disabled" in props) continue;
+
+      if (nome === "BrickColor" && ehA(base, classe, "BasePart")) {
+        const n = lerNum(valor.Number ?? valor.Valor ?? valor);
+        if (!("Color" in props) && n !== undefined) xml += `<int name="BrickColor">${n}</int>`;
+        continue;
       }
-      let p = `<string name="Name">${esc(getName(obj) || classe)}</string>`;
-      const props = lerProps(obj);
-      for (const [nome, valor] of Object.entries(props)) {
-        try {
-          const x = formatValue(nome, valor);
-          if (x) p += x;
-          else naoConvertidas[`${classe}.${nome}`] = true;
-        } catch (e) {
-          erros.push(`${classe}.${nome}: ${e.message}`);
+      if (r === null || (r?.migraPara && r.migraPara in props)) continue;
+
+      const nomeXml = r?.nomeXml ?? nome;
+      if (usados.has(nomeXml)) continue;
+      try {
+        let x = null;
+        if (valor.Tipo === "Ref" || r?.tipo?.Value === "Ref") {
+          const alvo = porId.get(String(valor.Id));
+          if (!alvo) continue;
+          x = `<Ref name="${nomeXml}">${alvo}</Ref>`;
+        } else {
+          const tipo = nomeXml === "Color3uint8" ? { Value: "Color3uint8" } : r?.tipo ?? inferirTipo(valor);
+          if (tipo) x = formatar(base, nomeXml, tipo, valor);
         }
+        if (x) { xml += x; usados.add(nomeXml); }
+        else naoConvertidas.add(`${classe}.${nome}`);
+      } catch (e) {
+        erros.push(`${classe}.${nome}: ${e.message}`);
       }
-      const filhos = getChildren(obj).map(serializar).filter(Boolean).join("");
-      return item(classe, p, filhos);
+    }
+    return xml;
+  };
+
+  const extras = (no) => {
+    let x = "";
+    if (Array.isArray(no?.Tags) && no.Tags.length) {
+      x += `<BinaryString name="Tags">${Buffer.from(no.Tags.join("\0")).toString("base64")}</BinaryString>`;
+    }
+    const attrs = codificarAtributos(no?.Atributos);
+    if (attrs) x += `<BinaryString name="AttributesSerialize">${attrs}</BinaryString>`;
+    return x;
+  };
+
+  let scriptsSemCodigo = 0;
+  const serializar = (no) => {
+    try {
+      const ref = referentes.get(no);
+      if (!ref) return "";
+      const classe = getClassName(no);
+      const props = lerProps(no);
+      if (ehA(base, classe, "LuaSourceContainer") && !props.Source) scriptsSemCodigo++;
+      const p = `<string name="Name">${esc(getName(no) || classe)}</string>${propriedades(classe, props)}${extras(no)}`;
+      const filhos = getChildren(no).map(serializar).join("");
+      return `<Item class="${classe}" referent="${ref}"><Properties>${p}</Properties>${filhos}</Item>`;
     } catch (e) {
-      erros.push(`${getClassName(obj)}: ${e.message}`);
+      erros.push(`${getClassName(no)}: ${e.message}`);
       return "";
     }
   };
 
-  const conteudo = Object.fromEntries(SERVICOS.map((s) => [s, []]));
-  const propsServico = {};
-
-  const distribuir = (no, destino) => {
-    try {
-      if (Array.isArray(no)) return no.forEach((n) => distribuir(n, destino));
-      if (!no || typeof no !== "object") return;
-      const classe = getClassName(no);
-      const servico = SERVICOS.includes(classe) ? classe
-        : !classe && SERVICOS.includes(getName(no)) ? getName(no) : null;
-      if (servico) {
-        propsServico[servico] = lerProps(no);
-        return distribuir(getChildren(no), servico);
-      }
-      if (classe) return conteudo[destino].push(no);
-      for (const chave of Object.keys(no)) {
-        const s = SERVICOS.find((x) => x.toLowerCase() === chave.toLowerCase());
-        if (s) distribuir(no[chave], s);
-      }
-      distribuir(getChildren(no), destino);
-    } catch (e) {
-      erros.push(`distribuir: ${e.message}`);
-    }
-  };
-  distribuir(mapData, "Workspace");
-
-  const blocos = {};
   const contagem = {};
-  for (const s of SERVICOS) {
-    const itens = conteudo[s].map(serializar).filter(Boolean);
-    blocos[s] = itens.join("");
+  const blocos = [...conteudo].map(([s, nos]) => {
+    const itens = nos.map(serializar).filter(Boolean);
     contagem[s] = itens.length;
-  }
-  const total = Object.values(contagem).reduce((a, b) => a + b, 0);
+    const no = nosServico.get(s);
+    const p = `<string name="Name">${s}</string>${no ? propriedades(s, lerProps(no)) + extras(no) : ""}`;
+    return `<Item class="${s}" referent="${refServico.get(s)}"><Properties>${p}</Properties>${itens.join("")}</Item>`;
+  });
 
-  if (!contagem.Workspace) {
-    blocos.Workspace += serializar({
-      ClassName: "Part", Name: "Baseplate",
-      Props: {
-        Anchored: { Tipo: "boolean", Valor: true },
-        Size: { Tipo: "Vector3", X: 512, Y: 20, Z: 512 },
-        CFrame: { Tipo: "CFrame", Componentes: [0,-10,0,1,0,0,0,1,0,0,0,1] },
-        Material: { Tipo: "EnumItem", Valor: 816 },
-        Color: { Tipo: "Color3", R: 0.39, G: 0.39, B: 0.39 }
-      }
-    });
-    blocos.Workspace += serializar({
-      ClassName: "SpawnLocation", Name: "SpawnLocation",
-      Props: {
-        Anchored: { Tipo: "boolean", Valor: true },
-        Size: { Tipo: "Vector3", X: 12, Y: 1, Z: 12 },
-        CFrame: { Tipo: "CFrame", Componentes: [0,5,0,1,0,0,0,1,0,0,0,1] },
-        Material: { Tipo: "EnumItem", Valor: 816 },
-        Color: { Tipo: "Color3", R: 0.64, G: 0.64, B: 0.64 }
-      }
-    });
-    contagem.Workspace = 2;
-  }
+  if (scriptsSemCodigo) avisos.push(`${scriptsSemCodigo} script(s) foram sem código.`);
+  const unions = ["UnionOperation", "NegateOperation", "IntersectOperation", "PartOperation"]
+    .reduce((t, c) => t + (ignorados[c] || 0), 0);
+  if (unions) avisos.push(`${unions} union(s) ficaram de fora.`);
 
   const xml = `<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
 <Meta name="ExplicitAutoJoints">true</Meta>
 <External>null</External>
 <External>nil</External>
-${SERVICOS.map((s) => item(s, `<string name="Name">${s}</string>` + (propsServico[s] ? Object.entries(propsServico[s]).map(([k,v])=>formatValue(k,v)).join("") : ""), blocos[s] || "")).join("\n")}
+${blocos.join("\n")}
 </roblox>`;
 
-  return { xml, contagem, ignorados, total, erros, naoConvertidas: Object.keys(naoConvertidas) };
+  return { xml, contagem, ignorados, erros, avisos, naoConvertidas: [...naoConvertidas], reconhecidos };
 }
 
-// ============================================================
-// ENVIO
-// ============================================================
 async function chamar(url, opcoes) {
   const r = await fetch(url, opcoes);
   const texto = await r.text();
@@ -258,9 +468,6 @@ async function publicarAntigo({ universeId, placeId, apiKey, arquivo, publicar }
   return { ...r, versao: r.json?.versionNumber };
 }
 
-// ============================================================
-// HANDLER (com try/catch em TODAS as etapas)
-// ============================================================
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
@@ -289,10 +496,17 @@ export default async function handler(req, res) {
       return res.status(400).json({ sucesso: false, erro: "IDs/API key obrigatórios." });
     }
 
+    let base;
+    try {
+      base = await carregarBase();
+    } catch (e) {
+      return res.status(500).json({ sucesso: false, erro: `Não consegui baixar a base de propriedades: ${e.message}` });
+    }
+
     const teste = raw.teste === true;
     let resultado;
     try {
-      resultado = montarXml(teste ? [{ ClassName: "Part", Name: "Baseplate", Props: {} }] : mapData);
+      resultado = montarXml(base, teste ? [] : mapData);
     } catch (e) {
       return res.status(500).json({
         sucesso: false,
@@ -301,8 +515,8 @@ export default async function handler(req, res) {
       });
     }
 
-    const { xml, contagem, ignorados, total, erros, naoConvertidas } = resultado;
-    if (!total) {
+    const { xml, contagem, ignorados, erros, avisos, naoConvertidas, reconhecidos } = resultado;
+    if (!teste && !reconhecidos) {
       return res.status(400).json({ sucesso: false, erro: "Nenhum objeto reconhecido no mapa.", _chaves: Object.keys(mapData || {}).slice(0, 30), ignorados });
     }
 
@@ -311,9 +525,8 @@ export default async function handler(req, res) {
 
     let r = await publicarAssets(dados);
     let metodo = "assets";
-    let erroAssets, statusAssets;
+    let erroAssets;
     if (!r.ok && !r.aceito) {
-      statusAssets = r.status;
       erroAssets = `HTTP ${r.status}: ${r.texto}`;
       r = await publicarAntigo(dados);
       metodo = "antigo";
@@ -327,6 +540,7 @@ export default async function handler(req, res) {
       ignorados,
       naoConvertidas,
       erros,
+      avisos,
       xmlBytes: arquivo.byteLength,
       erroAssets
     };
