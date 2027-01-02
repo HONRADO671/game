@@ -259,29 +259,34 @@ function montarXml(base, mapData) {
   const nosServico = new Map();
   let reconhecidos = 0;
 
-  const ehServico = (c) => conteudo.has(c) || !!base.Classes[c]?.Tags?.includes("Service");
-  const doServico = (s) => conteudo.get(s) ?? conteudo.set(s, []).get(s);
-
+  // === CORREÇÃO PRINCIPAL: distribuir aceita array de serviços OU objeto ===
   const distribuir = (no, destino) => {
     if (Array.isArray(no)) return no.forEach((n) => distribuir(n, destino));
     if (!no || typeof no !== "object") return;
     const classe = getClassName(no);
-    const servico = ehServico(classe) ? classe : !classe && conteudo.has(getName(no)) ? getName(no) : null;
-    if (servico) {
+    if (classe && SERVICOS.includes(classe)) {
       reconhecidos++;
-      doServico(servico);
-      nosServico.set(servico, no);
-      return distribuir(getChildren(no), servico);
+      nosServico.set(classe, no);
+      return distribuir(getChildren(no), classe);
     }
-    if (classe) { reconhecidos++; return doServico(destino).push(no); }
+    if (!classe && SERVICOS.includes(getName(no))) {
+      reconhecidos++;
+      nosServico.set(getName(no), no);
+      return distribuir(getChildren(no), getName(no));
+    }
+    if (classe) {
+      reconhecidos++;
+      return (conteudo.get(destino) ?? conteudo.set(destino, []).get(destino)).push(no);
+    }
     for (const chave of Object.keys(no)) {
-      const s = [...conteudo.keys()].find((x) => x.toLowerCase() === chave.toLowerCase());
+      const s = SERVICOS.find((x) => x.toLowerCase() === chave.toLowerCase());
       if (s) distribuir(no[chave], s);
     }
     distribuir(getChildren(no), destino);
   };
   distribuir(mapData, "Workspace");
 
+  // Resto idêntico (fallback, referents, props, XML)
   const padrao = (ClassName, Name, x, y, z, altura, cor) => ({
     ClassName, Name,
     Props: {
@@ -500,7 +505,7 @@ export default async function handler(req, res) {
     try {
       base = await carregarBase();
     } catch (e) {
-      return res.status(500).json({ sucesso: false, erro: `Não consegui baixar a base de propriedades: ${e.message}` });
+      return res.status(500).json({ sucesso: false, erro: `Não consegui baixar a base: ${e.message}` });
     }
 
     const teste = raw.teste === true;
@@ -517,7 +522,13 @@ export default async function handler(req, res) {
 
     const { xml, contagem, ignorados, erros, avisos, naoConvertidas, reconhecidos } = resultado;
     if (!teste && !reconhecidos) {
-      return res.status(400).json({ sucesso: false, erro: "Nenhum objeto reconhecido no mapa.", _chaves: Object.keys(mapData || {}).slice(0, 30), ignorados });
+      return res.status(400).json({
+        sucesso: false,
+        erro: "Nenhum objeto reconhecido no mapa.",
+        _tipoMapData: Array.isArray(mapData) ? "array" : typeof mapData,
+        _chaves: Object.keys(mapData || {}).slice(0, 30),
+        ignorados
+      });
     }
 
     const arquivo = Buffer.from(xml, "utf-8");
@@ -533,16 +544,9 @@ export default async function handler(req, res) {
     }
 
     const info = {
-      metodo,
-      wsCount: contagem.Workspace,
-      lightCount: contagem.Lighting,
-      contagem,
-      ignorados,
-      naoConvertidas,
-      erros,
-      avisos,
-      xmlBytes: arquivo.byteLength,
-      erroAssets
+      metodo, wsCount: contagem.Workspace, lightCount: contagem.Lighting,
+      contagem, ignorados, naoConvertidas, erros, avisos,
+      xmlBytes: arquivo.byteLength, erroAssets
     };
 
     if (!r.ok) {
@@ -558,12 +562,10 @@ export default async function handler(req, res) {
       sucesso: true,
       pendente: !!r.pendente,
       mensagem: r.pendente ? "Enviado; processando." : (teste ? "Teste salvo." : "Mapa publicado com sucesso!"),
-      versao: r.versao,
-      operationId: r.operationId,
+      versao: r.versao, operationId: r.operationId,
       ...info
     });
   } catch (err) {
-    console.error("ERRO HANDLER:", err);
     return res.status(500).json({
       sucesso: false,
       erro: `Erro no servidor: ${err.message}`,
